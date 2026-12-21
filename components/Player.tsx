@@ -108,6 +108,10 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [showVolume, setShowVolume] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [reverb, setReverb] = useState(false);
+  const [showSpeed, setShowSpeed] = useState(false);
+  const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode } | null>(null);
   const [artFor, setArtFor] = useState<PlayerSong | null>(null);
   const [artQuery, setArtQuery] = useState("");
   const [artResults, setArtResults] = useState<ArtworkResult[] | null>(null);
@@ -150,6 +154,8 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
     if (list) setQueue(list);
     setCurrentUrl(song.url);
     audio.src = song.url;
+    audio.preservesPitch = false;
+    audio.playbackRate = Number(localStorage.getItem("muisic-speed")) || 1;
     audio.play().catch(() => setPlaying(false));
   }, []);
 
@@ -197,6 +203,59 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
     localStorage.setItem("muisic-volume", String(volume));
     localStorage.setItem("muisic-muted", muted ? "1" : "0");
   }, [volume, muted]);
+
+  // Vitesse : la tonalité suit la vitesse, comme un vrai slowed / spedup
+  useEffect(() => {
+    const v = Number(localStorage.getItem("muisic-speed"));
+    if (v >= 0.5 && v <= 1.5) setSpeed(v);
+    setReverb(localStorage.getItem("muisic-reverb") === "1");
+  }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.preservesPitch = false;
+      audio.playbackRate = speed;
+    }
+    localStorage.setItem("muisic-speed", String(speed));
+  }, [speed, currentUrl]);
+
+  // Réverbe : réponse impulsionnelle générée, branchée seulement si on l'active
+  useEffect(() => {
+    localStorage.setItem("muisic-reverb", reverb ? "1" : "0");
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (reverb && !audioGraph.current) {
+      const ctx = new AudioContext();
+      const src = ctx.createMediaElementSource(audio);
+      const len = Math.floor(ctx.sampleRate * 2.8);
+      const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (let c = 0; c < 2; c++) {
+        const d = ir.getChannelData(c);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+      }
+      const conv = ctx.createConvolver();
+      conv.buffer = ir;
+      const wet = ctx.createGain();
+      const dry = ctx.createGain();
+      dry.gain.value = 0.85;
+      src.connect(dry).connect(ctx.destination);
+      src.connect(conv).connect(wet).connect(ctx.destination);
+      audioGraph.current = { ctx, wet };
+    }
+    const g = audioGraph.current;
+    if (g) {
+      g.wet.gain.value = reverb ? 0.45 : 0;
+      if (g.ctx.state === "suspended") g.ctx.resume().catch(() => {});
+    }
+  }, [reverb]);
+
+  const speedPresets: [string, number][] = [
+    ["Slowed", 0.8],
+    ["Normal", 1],
+    ["Spedup", 1.25],
+  ];
+  const speedLabel = speed === 1 ? "1×" : `${speed.toFixed(2).replace(/0$/, "")}×`;
 
   const volumeIcon = muted || volume === 0 ? "🔇" : volume < 0.5 ? "🔉" : "🔊";
 
@@ -683,7 +742,53 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
             ↻
           </button>
           <div className="volume">
-            <button className={`ghost ${showVolume ? "on" : ""}`} onClick={() => setShowVolume((v) => !v)} title="Volume">
+            <button
+              className={`ghost speed-btn ${showSpeed || speed !== 1 || reverb ? "on" : ""}`}
+              onClick={() => {
+                setShowSpeed((v) => !v);
+                setShowVolume(false);
+              }}
+              title="Slowed / Spedup"
+            >
+              {speedLabel}
+            </button>
+            {showSpeed && (
+              <div className="volume-pop speed-pop">
+                <div className="speed-presets">
+                  {speedPresets.map(([label, v]) => (
+                    <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="speed-row">
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.5}
+                    step={0.05}
+                    value={speed}
+                    onChange={(e) => setSpeed(Number(e.target.value))}
+                    aria-label="Vitesse"
+                  />
+                  <span>{speedLabel}</span>
+                </div>
+                <label className="speed-row reverb">
+                  <input type="checkbox" checked={reverb} onChange={(e) => setReverb(e.target.checked)} />
+                  Réverbe
+                </label>
+              </div>
+            )}
+          </div>
+          <div className="volume">
+            <button
+              className={`ghost ${showVolume ? "on" : ""}`}
+              onClick={() => {
+                setShowVolume((v) => !v);
+                setShowSpeed(false);
+              }}
+              title="Volume"
+            >
               {volumeIcon}
             </button>
             {showVolume && (
@@ -710,6 +815,7 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
         </div>
         <audio
           ref={audioRef}
+          crossOrigin="anonymous"
           preload="metadata"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
