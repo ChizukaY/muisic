@@ -105,6 +105,9 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [menuRaw, setMenuFor] = useState<PlayerSong | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [showVolume, setShowVolume] = useState(false);
   const [artFor, setArtFor] = useState<PlayerSong | null>(null);
   const [artQuery, setArtQuery] = useState("");
   const [artResults, setArtResults] = useState<ArtworkResult[] | null>(null);
@@ -177,6 +180,25 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
     if (audio.paused) audio.play().catch(() => {});
     else audio.pause();
   }, [currentUrl, viewSongs, playSong]);
+
+  // Volume mémorisé entre les visites
+  useEffect(() => {
+    const v = Number(localStorage.getItem("muisic-volume"));
+    if (Number.isFinite(v) && v >= 0 && v <= 1 && localStorage.getItem("muisic-volume") !== null) setVolume(v);
+    setMuted(localStorage.getItem("muisic-muted") === "1");
+  }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.volume = volume;
+      audio.muted = muted;
+    }
+    localStorage.setItem("muisic-volume", String(volume));
+    localStorage.setItem("muisic-muted", muted ? "1" : "0");
+  }, [volume, muted]);
+
+  const volumeIcon = muted || volume === 0 ? "🔇" : volume < 0.5 ? "🔉" : "🔊";
 
   // Contrôles sur l'écran de verrouillage du téléphone
   useEffect(() => {
@@ -660,6 +682,31 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
           <button className={`ghost ${repeat ? "on" : ""}`} onClick={() => setRepeat((r) => !r)} title="Répéter le son">
             ↻
           </button>
+          <div className="volume">
+            <button className={`ghost ${showVolume ? "on" : ""}`} onClick={() => setShowVolume((v) => !v)} title="Volume">
+              {volumeIcon}
+            </button>
+            {showVolume && (
+              <div className="volume-pop">
+                <button className="ghost small" onClick={() => setMuted((m) => !m)} title={muted ? "Remettre le son" : "Couper le son"}>
+                  {muted ? "🔇" : "🔊"}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => {
+                    setVolume(Number(e.target.value));
+                    setMuted(false);
+                  }}
+                  aria-label="Volume"
+                />
+                <span>{Math.round((muted ? 0 : volume) * 100)}%</span>
+              </div>
+            )}
+          </div>
         </div>
         <audio
           ref={audioRef}
