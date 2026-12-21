@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@vercel/blob": "3.0.1",
+    "music-metadata": "^13.6.3",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"

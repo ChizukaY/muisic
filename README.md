@@ -4,6 +4,9 @@ Ton site perso pour uploader tes sons et les écouter sur ton téléphone.
 
 - Upload de fichiers audio (MP3, M4A, WAV, FLAC…) depuis le PC ou le téléphone
 - Liste avec recherche, lecteur avec aléatoire et répétition
+- Playlists (créer, renommer, réordonner, supprimer)
+- Pochettes : récupérées automatiquement dans le fichier à l'upload, ou choisies à la main
+- Titre et artiste lus dans les tags du fichier, modifiables
 - Contrôles sur l'écran de verrouillage du téléphone
 - Protégé par un mot de passe
 - Installable sur l'écran d'accueil (« Ajouter à l'écran d'accueil »)

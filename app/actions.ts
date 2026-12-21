@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { updateTag } from "next/cache";
 import { AUTH_COOKIE, isLoggedIn, tokenForPassword } from "@/lib/auth";
 import { SONGS_PREFIX, SONGS_TAG } from "@/lib/songs";
+import { LIBRARY_TAG, readLibraryFresh, writeLibrary, type Library, type SongMeta } from "@/lib/library";
 
 export async function login(_prev: string | null, formData: FormData): Promise<string | null> {
   const password = String(formData.get("password") ?? "");
@@ -26,14 +27,114 @@ export async function logout() {
   redirect("/login");
 }
 
-export async function refreshSongs() {
+async function requireLogin() {
   if (!(await isLoggedIn())) throw new Error("Non connecté");
+}
+
+async function mutateLibrary(fn: (lib: Library) => void) {
+  await requireLogin();
+  const lib = await readLibraryFresh();
+  fn(lib);
+  await writeLibrary(lib);
+  updateTag(LIBRARY_TAG);
+}
+
+export async function refreshSongs() {
+  await requireLogin();
   updateTag(SONGS_TAG);
 }
 
 export async function deleteSong(pathname: string) {
-  if (!(await isLoggedIn())) throw new Error("Non connecté");
+  await requireLogin();
   if (!pathname.startsWith(SONGS_PREFIX)) throw new Error("Fichier invalide");
   await del(pathname);
+  await mutateLibrary((lib) => {
+    const cover = lib.songs[pathname]?.cover;
+    if (cover) del(cover).catch(() => {});
+    delete lib.songs[pathname];
+    for (const p of lib.playlists) p.songs = p.songs.filter((s) => s !== pathname);
+  });
   updateTag(SONGS_TAG);
+}
+
+export async function setSongMeta(pathname: string, meta: SongMeta) {
+  if (!pathname.startsWith(SONGS_PREFIX)) throw new Error("Fichier invalide");
+  await mutateLibrary((lib) => {
+    const old = lib.songs[pathname] ?? {};
+    if (meta.cover !== undefined && old.cover && old.cover !== meta.cover) del(old.cover).catch(() => {});
+    const next: SongMeta = { ...old };
+    for (const [k, v] of Object.entries(meta) as [keyof SongMeta, string | undefined][]) {
+      if (v === undefined) continue;
+      const clean = v.trim().slice(0, 300);
+      if (clean) next[k] = clean;
+      else delete next[k];
+    }
+    lib.songs[pathname] = next;
+  });
+}
+
+// Enregistre en une seule fois les infos de plusieurs sons uploadés (évite d'écraser des modifications)
+export async function saveUploads(items: { pathname: string; meta: SongMeta }[], playlistId: string | null) {
+  await mutateLibrary((lib) => {
+    const p = playlistId ? lib.playlists.find((x) => x.id === playlistId) : undefined;
+    for (const { pathname, meta } of items) {
+      if (!pathname.startsWith(SONGS_PREFIX)) continue;
+      const clean: SongMeta = {};
+      for (const k of ["title", "artist", "cover"] as const) {
+        const v = meta[k]?.trim().slice(0, 300);
+        if (v) clean[k] = v;
+      }
+      if (Object.keys(clean).length) lib.songs[pathname] = { ...lib.songs[pathname], ...clean };
+      if (p && !p.songs.includes(pathname)) p.songs.push(pathname);
+    }
+  });
+}
+
+export async function createPlaylist(name: string): Promise<string> {
+  const id = crypto.randomUUID();
+  const clean = name.trim().slice(0, 100) || "Nouvelle playlist";
+  await mutateLibrary((lib) => {
+    lib.playlists.push({ id, name: clean, songs: [] });
+  });
+  return id;
+}
+
+export async function renamePlaylist(id: string, name: string) {
+  const clean = name.trim().slice(0, 100);
+  if (!clean) return;
+  await mutateLibrary((lib) => {
+    const p = lib.playlists.find((x) => x.id === id);
+    if (p) p.name = clean;
+  });
+}
+
+export async function deletePlaylist(id: string) {
+  await mutateLibrary((lib) => {
+    lib.playlists = lib.playlists.filter((x) => x.id !== id);
+  });
+}
+
+export async function addToPlaylist(id: string, pathname: string) {
+  await mutateLibrary((lib) => {
+    const p = lib.playlists.find((x) => x.id === id);
+    if (p && !p.songs.includes(pathname)) p.songs.push(pathname);
+  });
+}
+
+export async function removeFromPlaylist(id: string, pathname: string) {
+  await mutateLibrary((lib) => {
+    const p = lib.playlists.find((x) => x.id === id);
+    if (p) p.songs = p.songs.filter((s) => s !== pathname);
+  });
+}
+
+export async function moveInPlaylist(id: string, pathname: string, dir: -1 | 1) {
+  await mutateLibrary((lib) => {
+    const p = lib.playlists.find((x) => x.id === id);
+    if (!p) return;
+    const i = p.songs.indexOf(pathname);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= p.songs.length) return;
+    [p.songs[i], p.songs[j]] = [p.songs[j], p.songs[i]];
+  });
 }
