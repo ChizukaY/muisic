@@ -96,7 +96,7 @@ input { font: inherit; color: inherit; }
 .danger { color: #ff6b6b !important; }
 
 /* Menu du bas */
-.sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+.sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 50; display: flex; align-items: flex-end; justify-content: center; }
 .sheet {
   width: 100%; max-width: 560px; max-height: 85dvh; overflow-y: auto;
   background: var(--panel); border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
@@ -113,7 +113,7 @@ input { font: inherit; color: inherit; }
 .sheet-item.close { text-align: center; color: var(--muted); border-bottom: 0; }
 
 .toast {
-  position: fixed; left: 50%; transform: translateX(-50%); bottom: 200px; z-index: 30;
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 200px; z-index: 60;
   background: #06101b; border: 1px solid var(--line); padding: 10px 16px; border-radius: 999px; font-size: 14px;
 }
 
@@ -210,3 +210,12 @@ input { font: inherit; color: inherit; }
 .full-controls .ghost { font-size: 24px; }
 .play.big { width: 72px; height: 72px; font-size: 24px; }
 .full-extra { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+/* Mode DJ */
+.sheet.dj .dj-title { font-size: 18px; font-weight: 700; margin: 4px 0 0; }
+.dj-row { margin-top: 10px; }
+.dj-row input[type="range"] { accent-color: var(--accent); }
+.dj-row .chip { min-width: 96px; }
+.dj-row .ghost.small { width: 34px; height: 34px; border-radius: 50%; background: var(--bg); font-size: 18px; }
+.dj-quick { margin-top: 8px; }
+.sheet .chip:disabled { opacity: .45; }

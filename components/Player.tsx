@@ -131,7 +131,11 @@ export default function Player({
   const [speed, setSpeed] = useState(1);
   const [reverb, setReverb] = useState(false);
   const [showSpeed, setShowSpeed] = useState(false);
-  const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode } | null>(null);
+  const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode; bass: BiquadFilterNode; master: GainNode } | null>(null);
+  const [bassOn, setBassOn] = useState(false);
+  const [bassDb, setBassDb] = useState(9);
+  const [loopA, setLoopA] = useState<number | null>(null);
+  const [loopB, setLoopB] = useState<number | null>(null);
   const [artFor, setArtFor] = useState<PlayerSong | null>(null);
   const [fullView, setFullView] = useState(false);
   const [artQuery, setArtQuery] = useState("");
@@ -435,12 +439,20 @@ export default function Player({
     localStorage.setItem("muisic-speed", String(speed));
   }, [speed, currentUrl]);
 
-  // Réverbe : réponse impulsionnelle générée, branchée seulement si on l'active
+  // Effets DJ (réverbe, bass boost) : le graphe Web Audio n'est créé qu'au premier effet activé
+  useEffect(() => {
+    setBassOn(localStorage.getItem("muisic-bass") === "1");
+    const d = Number(localStorage.getItem("muisic-bass-db"));
+    if (d >= 3 && d <= 18) setBassDb(d);
+  }, []);
+
   useEffect(() => {
     localStorage.setItem("muisic-reverb", reverb ? "1" : "0");
+    localStorage.setItem("muisic-bass", bassOn ? "1" : "0");
+    localStorage.setItem("muisic-bass-db", String(bassDb));
     const audio = audioRef.current;
     if (!audio) return;
-    if (reverb && !audioGraph.current) {
+    if ((reverb || bassOn) && !audioGraph.current) {
       const ctx = new AudioContext();
       const src = ctx.createMediaElementSource(audio);
       const len = Math.floor(ctx.sampleRate * 2.8);
@@ -449,21 +461,75 @@ export default function Player({
         const d = ir.getChannelData(c);
         for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
       }
+      const bass = ctx.createBiquadFilter();
+      bass.type = "lowshelf";
+      bass.frequency.value = 110;
+      const master = ctx.createGain();
       const conv = ctx.createConvolver();
       conv.buffer = ir;
       const wet = ctx.createGain();
       const dry = ctx.createGain();
       dry.gain.value = 0.85;
-      src.connect(dry).connect(ctx.destination);
-      src.connect(conv).connect(wet).connect(ctx.destination);
-      audioGraph.current = { ctx, wet };
+      src.connect(bass);
+      bass.connect(dry).connect(master);
+      bass.connect(conv).connect(wet).connect(master);
+      master.connect(ctx.destination);
+      audioGraph.current = { ctx, wet, bass, master };
     }
     const g = audioGraph.current;
     if (g) {
       g.wet.gain.value = reverb ? 0.45 : 0;
+      g.bass.gain.value = bassOn ? bassDb : 0;
+      // On baisse un peu le volume général pour éviter la saturation quand les basses sont poussées
+      g.master.gain.value = bassOn ? Math.pow(10, -bassDb / 40) : 1;
       if (g.ctx.state === "suspended") g.ctx.resume().catch(() => {});
     }
-  }, [reverb]);
+  }, [reverb, bassOn, bassDb]);
+
+  // Boucle A-B : vérifiée souvent pendant la lecture pour un retour précis au point A
+  useEffect(() => {
+    setLoopA(null);
+    setLoopB(null);
+  }, [currentUrl]);
+
+  useEffect(() => {
+    if (loopA == null || loopB == null) return;
+    const id = setInterval(() => {
+      const a = audioRef.current;
+      if (a && !a.paused && (a.currentTime >= loopB || a.currentTime < loopA - 0.25)) a.currentTime = loopA;
+    }, 25);
+    return () => clearInterval(id);
+  }, [loopA, loopB]);
+
+  function curTime() {
+    return audioRef.current?.currentTime ?? 0;
+  }
+  function setLoopStart() {
+    const t = curTime();
+    setLoopA(t);
+    if (loopB != null && loopB <= t + 0.2) setLoopB(null);
+  }
+  function setLoopEnd() {
+    const t = Math.min(curTime(), (duration || Infinity) - 0.05);
+    const a = loopA ?? 0;
+    if (t <= a + 0.2) return;
+    setLoopA(a);
+    setLoopB(t);
+    if (audioRef.current) audioRef.current.currentTime = a;
+  }
+  function quickLoop(sec: number) {
+    const a = curTime();
+    const b = Math.min(a + sec, (duration || Infinity) - 0.05);
+    if (b <= a + 0.2) return;
+    setLoopA(a);
+    setLoopB(b);
+  }
+  function clearLoop() {
+    setLoopA(null);
+    setLoopB(null);
+  }
+  const looping = loopA != null && loopB != null;
+  const djActive = speed !== 1 || reverb || bassOn || looping;
 
   const speedPresets: [string, number][] = [
     ["Slowed", 0.85],
@@ -893,6 +959,93 @@ export default function Player({
       </>
       )}
 
+      {showSpeed && (
+        <div className="sheet-backdrop" onClick={() => setShowSpeed(false)}>
+          <div className="sheet dj" onClick={(e) => e.stopPropagation()}>
+            <p className="dj-title">🎧 Mode DJ</p>
+
+            <p className="sheet-label">Vitesse · {speedLabel}</p>
+            <div className="sheet-chips">
+              {speedPresets.map(([label, v]) => (
+                <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
+                  {label}
+                </button>
+              ))}
+              <button className={reverb ? "chip on" : "chip"} onClick={() => setReverb((r) => !r)}>
+                Réverbe
+              </button>
+            </div>
+            <div className="speed-row dj-row">
+              <button className="ghost small" onClick={() => setSpeed((v) => Math.max(0.5, Math.round((v - 0.01) * 100) / 100))}>
+                −
+              </button>
+              <input
+                type="range"
+                min={0.5}
+                max={1.5}
+                step={0.01}
+                value={speed}
+                onChange={(e) => setSpeed(Number(e.target.value))}
+                aria-label="Vitesse"
+              />
+              <button className="ghost small" onClick={() => setSpeed((v) => Math.min(1.5, Math.round((v + 0.01) * 100) / 100))}>
+                +
+              </button>
+            </div>
+
+            <p className="sheet-label">Bass boost{bassOn ? ` · +${bassDb} dB` : ""}</p>
+            <div className="speed-row dj-row">
+              <button className={bassOn ? "chip on" : "chip"} onClick={() => setBassOn((b) => !b)}>
+                {bassOn ? "Activé" : "Désactivé"}
+              </button>
+              <input
+                type="range"
+                min={3}
+                max={18}
+                step={1}
+                value={bassDb}
+                onChange={(e) => {
+                  setBassDb(Number(e.target.value));
+                  setBassOn(true);
+                }}
+                aria-label="Puissance des basses"
+              />
+            </div>
+
+            <p className="sheet-label">
+              Boucle{looping ? ` · ${formatTime(loopA!)} → ${formatTime(loopB!)}` : loopA != null ? ` · début ${formatTime(loopA)}` : ""}
+            </p>
+            <div className="sheet-chips">
+              <button className={loopA != null ? "chip on" : "chip"} onClick={setLoopStart} disabled={!current}>
+                A · début ici
+              </button>
+              <button className={looping ? "chip on" : "chip"} onClick={setLoopEnd} disabled={!current}>
+                B · fin ici
+              </button>
+              {(loopA != null || loopB != null) && (
+                <button className="chip" onClick={clearLoop}>
+                  ✕ Arrêter
+                </button>
+              )}
+            </div>
+            <div className="sheet-chips dj-quick">
+              {[2, 4, 8, 16].map((sec) => (
+                <button key={sec} className="chip" onClick={() => quickLoop(sec)} disabled={!current}>
+                  {sec} s
+                </button>
+              ))}
+            </div>
+            <p className="sheet-hint">
+              Appuie sur A au début du passage puis sur B à la fin, ou choisis une durée pour boucler à partir de maintenant.
+            </p>
+
+            <button className="sheet-item close" onClick={() => setShowSpeed(false)}>
+              Fermer
+            </button>
+          </div>
+        </div>
+      )}
+
       {showQueue && (
         <div className="sheet-backdrop" onClick={() => setShowQueue(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
@@ -1169,14 +1322,14 @@ export default function Player({
             </button>
           </div>
           <div className="full-extra">
+            <button className={djActive ? "chip on" : "chip"} onClick={() => setShowSpeed(true)}>
+              🎧 DJ
+            </button>
             {speedPresets.map(([label, v]) => (
               <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
                 {label}
               </button>
             ))}
-            <button className={reverb ? "chip on" : "chip"} onClick={() => setReverb((r) => !r)}>
-              Réverbe
-            </button>
             <button
               className="chip"
               onClick={() => {
@@ -1253,45 +1406,16 @@ export default function Player({
           >
             ☰{upNext.length > 0 && <span className="badge">{upNext.length}</span>}
           </button>
-          <div className="volume">
-            <button
-              className={`ghost speed-btn ${showSpeed || speed !== 1 || reverb ? "on" : ""}`}
-              onClick={() => {
-                setShowSpeed((v) => !v);
-                setShowVolume(false);
-              }}
-              title="Slowed / Spedup"
-            >
-              {speedLabel}
-            </button>
-            {showSpeed && (
-              <div className="volume-pop speed-pop">
-                <div className="speed-presets">
-                  {speedPresets.map(([label, v]) => (
-                    <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="speed-row">
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={1.5}
-                    step={0.05}
-                    value={speed}
-                    onChange={(e) => setSpeed(Number(e.target.value))}
-                    aria-label="Vitesse"
-                  />
-                  <span>{speedLabel}</span>
-                </div>
-                <label className="speed-row reverb">
-                  <input type="checkbox" checked={reverb} onChange={(e) => setReverb(e.target.checked)} />
-                  Réverbe
-                </label>
-              </div>
-            )}
-          </div>
+          <button
+            className={`ghost speed-btn ${showSpeed || djActive ? "on" : ""}`}
+            onClick={() => {
+              setShowSpeed(true);
+              setShowVolume(false);
+            }}
+            title="Mode DJ (vitesse, bass boost, boucle)"
+          >
+            🎧{speed !== 1 ? ` ${speedLabel}` : ""}
+          </button>
           <div className="volume">
             <button
               className={`ghost ${showVolume ? "on" : ""}`}
