@@ -79,11 +79,11 @@ function Cover({ song, size = 44 }: { song: PlayerSong | null; size?: number }) 
   if (song?.cover) {
     return <img className="cover" src={song.cover} alt="" loading="lazy" decoding="async" width={size} height={size} style={{ width: size, height: size }} />;
   }
-  const hue = song ? [...song.pathname].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7) : 330;
+  const hue = 195 + (song ? [...song.pathname].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 45, 7) : 12);
   return (
     <span
       className="cover placeholder"
-      style={{ width: size, height: size, fontSize: size * 0.42, background: `linear-gradient(135deg, hsl(${hue} 70% 45%), hsl(${(hue + 50) % 360} 70% 30%))` }}
+      style={{ width: size, height: size, fontSize: size * 0.42, background: `linear-gradient(135deg, hsl(${hue} 65% 52%), hsl(${hue + 15} 70% 32%))` }}
     >
       {letter}
     </span>
