@@ -1,0 +1,31 @@
+# Muisic
+
+Ton site perso pour uploader tes sons et les écouter sur ton téléphone.
+
+- Upload de fichiers audio (MP3, M4A, WAV, FLAC…) depuis le PC ou le téléphone
+- Liste avec recherche, lecteur avec aléatoire et répétition
+- Contrôles sur l'écran de verrouillage du téléphone
+- Protégé par un mot de passe
+- Installable sur l'écran d'accueil (« Ajouter à l'écran d'accueil »)
+
+Hébergement : Vercel (gratuit) + Vercel Blob pour les fichiers.
+Offre gratuite : 1 Go de stockage et 10 Go de lecture par mois. Si tu dépasses, Vercel coupe le stockage pendant 30 jours mais ne te facture rien.
+
+## Mise en ligne (environ 10 minutes)
+
+1. Va sur https://vercel.com/signup et inscris-toi avec ton compte GitHub (offre « Hobby », gratuite).
+2. Clique sur **Add New… → Project**, choisis le dépôt **muisic** et clique sur **Import**.
+3. Avant de cliquer sur Deploy, ouvre **Environment Variables** et ajoute :
+   - `APP_PASSWORD` = le mot de passe que tu veux pour ton site
+4. Clique sur **Deploy**.
+5. Dans le projet, va dans l'onglet **Storage → Create Database → Blob**, donne-lui un nom, choisis l'accès **Public**, et connecte-le au projet. Vercel ajoute tout seul la variable `BLOB_READ_WRITE_TOKEN`.
+6. Onglet **Deployments** → les trois points du dernier déploiement → **Redeploy** (pour que le site prenne le stockage en compte).
+7. Ouvre l'adresse du site (du type `muisic-xxx.vercel.app`) sur ton téléphone, entre ton mot de passe, puis « Ajouter à l'écran d'accueil ».
+
+## En local (facultatif)
+
+```bash
+npm install
+cp .env.example .env.local   # puis remplis les valeurs
+npm run dev
+```
