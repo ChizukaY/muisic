@@ -1,4 +1,4 @@
-# Muisic
+# Mewzic
 
 Ton site perso pour uploader tes sons et les écouter sur ton téléphone.
 

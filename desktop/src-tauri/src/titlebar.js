@@ -1,4 +1,4 @@
-// Barre de titre Muisic, injectée dans la page (la fenêtre n'a pas de bordure Windows)
+// Barre de titre Mewzic, injectée dans la page (la fenêtre n'a pas de bordure Windows)
 (function () {
   if (window.__muisicTitlebar) return;
   window.__muisicTitlebar = true;
@@ -27,10 +27,10 @@
     var bar = document.createElement("div");
     bar.id = "muisic-titlebar";
     bar.innerHTML =
-      '<div class="mt-drag" data-tauri-drag-region><span class="mt-dot" data-tauri-drag-region>♪</span><span data-tauri-drag-region>Muisic</span></div>' +
+      '<div class="mt-drag" data-tauri-drag-region><span class="mt-dot" data-tauri-drag-region>♪</span><span data-tauri-drag-region>Mewzic</span></div>' +
       '<button class="mt-min" title="Réduire">&#xE921;</button>' +
       '<button class="mt-max" title="Agrandir">&#xE922;</button>' +
-      '<button class="mt-close" title="Fermer (Muisic continue en arrière-plan)">&#xE8BB;</button>';
+      '<button class="mt-close" title="Fermer (Mewzic continue en arrière-plan)">&#xE8BB;</button>';
     document.body.appendChild(bar);
 
     // Les icônes Segoe MDL2 existent sur Windows 10/11 ; sinon on garde des caractères simples

@@ -8,14 +8,14 @@ npx tauri build --runner cargo --target x86_64-pc-windows-gnu --no-bundle
 OUT=src-tauri/target/x86_64-pc-windows-gnu/release
 DEST=../public/desktop
 mkdir -p "$DEST"
-cp "$OUT/muisic.exe" "$DEST/Muisic.exe"
+cp "$OUT/muisic.exe" "$DEST/Mewzic.exe"
 cp "$OUT/WebView2Loader.dll" "$DEST/WebView2Loader.dll"
 VERSION=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
-SHA=$(sha256sum "$DEST/Muisic.exe" | cut -d' ' -f1)
-printf '{\n  "version": "%s",\n  "exe": "/desktop/Muisic.exe",\n  "sha256": "%s"\n}\n' "$VERSION" "$SHA" > "$DEST/version.json"
-(cd "$DEST" && rm -f Muisic-Windows.zip && python3 -c "
+SHA=$(sha256sum "$DEST/Mewzic.exe" | cut -d' ' -f1)
+printf '{\n  "version": "%s",\n  "exe": "/desktop/Mewzic.exe",\n  "sha256": "%s"\n}\n' "$VERSION" "$SHA" > "$DEST/version.json"
+(cd "$DEST" && rm -f Mewzic-Windows.zip && python3 -c "
 import zipfile
-with zipfile.ZipFile('Muisic-Windows.zip','w',zipfile.ZIP_DEFLATED) as z:
-    z.write('Muisic.exe','Muisic/Muisic.exe'); z.write('WebView2Loader.dll','Muisic/WebView2Loader.dll')
+with zipfile.ZipFile('Mewzic-Windows.zip','w',zipfile.ZIP_DEFLATED) as z:
+    z.write('Mewzic.exe','Mewzic/Mewzic.exe'); z.write('WebView2Loader.dll','Mewzic/WebView2Loader.dll')
 ")
 echo "Publié : version $VERSION"

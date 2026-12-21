@@ -7,7 +7,7 @@ export default function LoginPage() {
   const [error, formAction, pending] = useActionState(login, null);
   return (
     <main className="login">
-      <h1>Muisic</h1>
+      <h1>Mewzic</h1>
       <form action={formAction}>
         <input
           type="password"

@@ -77,11 +77,11 @@ fn main() {
     updater::cleanup();
 
     tauri::Builder::default()
-        // Relancer Muisic ramène simplement la fenêtre déjà ouverte
+        // Relancer Mewzic ramène simplement la fenêtre déjà ouverte
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .setup(|app| {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(SITE.parse().unwrap()))
-                .title("Muisic")
+                .title("Mewzic")
                 .inner_size(480.0, 860.0)
                 .min_inner_size(360.0, 560.0)
                 .decorations(false)
@@ -101,12 +101,12 @@ fn main() {
             });
 
             // Icône près de l'horloge
-            let show = MenuItem::with_id(app, "show", "Afficher Muisic", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "Afficher Mewzic", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
             TrayIconBuilder::with_id("muisic")
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("Muisic")
+                .tooltip("Mewzic")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
@@ -136,5 +136,5 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("impossible de lancer Muisic");
+        .expect("impossible de lancer Mewzic");
 }

@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Muisic",
+  title: "Mewzic",
   description: "Ma musique perso",
-  appleWebApp: { capable: true, title: "Muisic", statusBarStyle: "black-translucent" },
+  appleWebApp: { capable: true, title: "Mewzic", statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = {

@@ -52,6 +52,8 @@ export async function deleteSong(pathname: string) {
     delete lib.songs[pathname];
     for (const p of lib.playlists) p.songs = p.songs.filter((s) => s !== pathname);
     lib.liked = (lib.liked ?? []).filter((s) => s !== pathname);
+    if (lib.stats) delete lib.stats[pathname];
+    lib.history = (lib.history ?? []).filter((h) => h.p !== pathname);
   });
   updateTag(SONGS_TAG);
 }
@@ -144,5 +146,37 @@ export async function setLiked(pathname: string, liked: boolean) {
     const list = (lib.liked ?? []).filter((s) => s !== pathname);
     // Le dernier aimé en premier
     lib.liked = liked ? [pathname, ...list] : list;
+  });
+}
+
+export type PendingStats = {
+  plays: Record<string, number>;
+  seconds: Record<string, number>;
+  history: { p: string; t: number }[];
+};
+
+// Enregistre d'un coup les écoutes accumulées sur l'appareil (pour économiser les opérations de stockage)
+export async function recordStats(pending: PendingStats) {
+  await mutateLibrary((lib) => {
+    const stats = (lib.stats ??= {});
+    const touch = (p: string) => (stats[p] ??= { plays: 0, seconds: 0, last: 0 });
+    for (const [p, n] of Object.entries(pending.plays ?? {})) {
+      if (!p.startsWith(SONGS_PREFIX) || !(n > 0)) continue;
+      touch(p).plays += Math.min(n, 1000);
+    }
+    for (const [p, sec] of Object.entries(pending.seconds ?? {})) {
+      if (!p.startsWith(SONGS_PREFIX) || !(sec > 0)) continue;
+      touch(p).seconds += Math.min(sec, 24 * 3600);
+    }
+    const hist = (pending.history ?? []).filter((h) => h.p?.startsWith(SONGS_PREFIX) && h.t > 0);
+    for (const h of hist) touch(h.p).last = Math.max(touch(h.p).last, h.t);
+    lib.history = [...hist.sort((a, b) => b.t - a.t), ...(lib.history ?? [])].slice(0, 100);
+  });
+}
+
+export async function resetStats() {
+  await mutateLibrary((lib) => {
+    lib.stats = {};
+    lib.history = [];
   });
 }

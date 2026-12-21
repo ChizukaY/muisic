@@ -12,12 +12,15 @@ import {
   moveInPlaylist,
   refreshSongs,
   saveUploads,
+  recordStats,
   removeFromPlaylist,
+  resetStats,
   renamePlaylist,
   setLiked,
   setSongMeta,
 } from "@/app/actions";
-import type { Playlist } from "@/lib/library";
+import type { HistoryEntry, Playlist, SongStats } from "@/lib/library";
+import type { PendingStats } from "@/app/actions";
 import type { ArtworkResult } from "@/app/api/artwork/route";
 
 export type PlayerSong = {
@@ -91,10 +94,14 @@ export default function Player({
   songs,
   playlists,
   liked,
+  stats,
+  history,
 }: {
   songs: PlayerSong[];
   playlists: Playlist[];
   liked: string[];
+  stats: Record<string, SongStats>;
+  history: HistoryEntry[];
 }) {
   const router = useRouter();
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -106,6 +113,10 @@ export default function Player({
   const [query, setQuery] = useState("");
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [queue, setQueue] = useState<PlayerSong[]>([]);
+  // File d'attente manuelle (« Lire ensuite » / « Ajouter à la file »), prioritaire sur la liste en cours
+  const [upNext, setUpNext] = useState<string[]>([]);
+  const [showQueue, setShowQueue] = useState(false);
+  const [pending, setPending] = useState<PendingStats>({ plays: {}, seconds: {}, history: [] });
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -146,7 +157,7 @@ export default function Player({
   const menuFor = menuRaw ? (byPath.get(menuRaw.pathname) ?? menuRaw) : null;
 
   useEffect(() => {
-    if (view !== "all" && view !== "liked" && !playlist) setView("all");
+    if (view !== "all" && view !== "liked" && view !== "stats" && !playlist) setView("all");
   }, [view, playlist]);
 
   const viewSongs = useMemo(() => {
@@ -162,6 +173,58 @@ export default function Player({
   }, [playlist, songs, byPath, query, view, likedList]);
 
   const current = songs.find((s) => s.url === currentUrl) ?? null;
+
+  // Stats : celles du serveur + celles pas encore envoyées
+  const mergedStats = useMemo(() => {
+    const out: Record<string, { plays: number; seconds: number }> = {};
+    for (const [p, v] of Object.entries(stats)) out[p] = { plays: v.plays, seconds: v.seconds };
+    for (const [p, n] of Object.entries(pending.plays)) (out[p] ??= { plays: 0, seconds: 0 }).plays += n;
+    for (const [p, n] of Object.entries(pending.seconds)) (out[p] ??= { plays: 0, seconds: 0 }).seconds += n;
+    return out;
+  }, [stats, pending]);
+  const topSongs = useMemo(
+    () =>
+      Object.entries(mergedStats)
+        .filter(([p, v]) => v.plays > 0 && byPath.has(p))
+        .sort((a, b) => b[1].plays - a[1].plays || b[1].seconds - a[1].seconds)
+        .slice(0, 10)
+        .map(([p, v]) => ({ song: byPath.get(p)!, ...v })),
+    [mergedStats, byPath],
+  );
+  const recent = useMemo(() => {
+    const all = [...pending.history, ...history].sort((a, b) => b.t - a.t);
+    const out: { song: PlayerSong; t: number }[] = [];
+    for (const h of all) {
+      const song = byPath.get(h.p);
+      if (!song || out[out.length - 1]?.song.pathname === h.p) continue;
+      out.push({ song, t: h.t });
+      if (out.length >= 20) break;
+    }
+    return out;
+  }, [pending.history, history, byPath]);
+  const totalPlays = Object.values(mergedStats).reduce((a, v) => a + v.plays, 0);
+  const totalSeconds = Object.values(mergedStats).reduce((a, v) => a + v.seconds, 0);
+  const formatDuration = (sec: number) => {
+    const h = Math.floor(sec / 3600);
+    const m = Math.round((sec % 3600) / 60);
+    return h ? `${h} h ${m.toString().padStart(2, "0")}` : `${m} min`;
+  };
+  const ago = (t: number) => {
+    const d = (Date.now() - t) / 1000;
+    if (d < 60) return "à l'instant";
+    if (d < 3600) return `il y a ${Math.floor(d / 60)} min`;
+    if (d < 86400) return `il y a ${Math.floor(d / 3600)} h`;
+    return `il y a ${Math.floor(d / 86400)} j`;
+  };
+
+  // Ce qui sera joué ensuite : la file manuelle, puis la suite de la liste en cours
+  const upcoming = useMemo(() => {
+    const manual = upNext.map((p) => byPath.get(p)).filter((s): s is PlayerSong => !!s);
+    const q = queue.length ? queue : viewSongs;
+    const i = q.findIndex((s) => s.url === currentUrl);
+    const rest = shuffle ? [] : [...q.slice(i + 1), ...q.slice(0, Math.max(i, 0))].slice(0, 15);
+    return { manual, rest };
+  }, [upNext, byPath, queue, viewSongs, currentUrl, shuffle]);
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(label);
@@ -188,6 +251,15 @@ export default function Player({
 
   const step = useCallback(
     (dir: 1 | -1) => {
+      if (dir === 1 && upNext.length) {
+        const [first, ...rest] = upNext;
+        setUpNext(rest);
+        const next = byPath.get(first);
+        if (next) {
+          playSong(next);
+          return;
+        }
+      }
       const q = queue.length ? queue : viewSongs;
       if (!q.length) return;
       if (shuffle && q.length > 1) {
@@ -200,7 +272,7 @@ export default function Player({
       const i = q.findIndex((s) => s.url === currentUrl);
       playSong(q[(i + dir + q.length) % q.length]);
     },
-    [queue, viewSongs, shuffle, currentUrl, playSong],
+    [queue, viewSongs, shuffle, currentUrl, playSong, upNext, byPath],
   );
 
   const togglePlay = useCallback(() => {
@@ -213,6 +285,101 @@ export default function Player({
     if (audio.paused) audio.play().catch(() => {});
     else audio.pause();
   }, [currentUrl, viewSongs, playSong]);
+
+  // File d'attente gardée entre les visites
+  useEffect(() => {
+    try {
+      setUpNext(JSON.parse(localStorage.getItem("muisic-upnext") ?? "[]"));
+      const p = JSON.parse(localStorage.getItem("muisic-pending-stats") ?? "null");
+      if (p) setPending(p);
+    } catch {}
+  }, []);
+  useEffect(() => {
+    localStorage.setItem("muisic-upnext", JSON.stringify(upNext));
+  }, [upNext]);
+
+  // Stats d'écoute : comptées sur l'appareil puis envoyées par paquets
+  const listen = useRef<{ url: string | null; counted: boolean; listened: number; lastT: number }>({
+    url: null,
+    counted: false,
+    listened: 0,
+    lastT: 0,
+  });
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const flushing = useRef(false);
+
+  const savePending = useCallback((p: PendingStats) => {
+    setPending(p);
+    localStorage.setItem("muisic-pending-stats", JSON.stringify(p));
+  }, []);
+
+  const flushStats = useCallback(
+    async (force = false) => {
+      const p = pendingRef.current;
+      const count = Object.keys(p.plays).length + Object.keys(p.seconds).length;
+      if (!count || flushing.current) return;
+      const last = Number(localStorage.getItem("muisic-stats-flushed") ?? 0);
+      const totalPlays = Object.values(p.plays).reduce((a, b) => a + b, 0);
+      if (!force && totalPlays < 5 && Date.now() - last < 30 * 60 * 1000) return;
+      flushing.current = true;
+      try {
+        await recordStats(p);
+        localStorage.setItem("muisic-stats-flushed", String(Date.now()));
+        savePending({ plays: {}, seconds: {}, history: [] });
+        router.refresh();
+      } catch {
+        // on réessaiera plus tard
+      } finally {
+        flushing.current = false;
+      }
+    },
+    [router, savePending],
+  );
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState !== "hidden") return;
+      const last = Number(localStorage.getItem("muisic-stats-flushed") ?? 0);
+      if (Date.now() - last > 10 * 60 * 1000) flushStats(true);
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, [flushStats]);
+
+  function trackTime(t: number, dur: number) {
+    const l = listen.current;
+    const song = songs.find((s) => s.url === currentUrl);
+    if (!song) return;
+    if (l.url !== song.url) {
+      // Nouveau son : on enregistre le temps écouté du précédent
+      listen.current = { url: song.url, counted: false, listened: 0, lastT: t };
+      return;
+    }
+    const delta = t - l.lastT;
+    l.lastT = t;
+    if (delta <= 0 || delta > 2) return;
+    l.listened += delta;
+    const p = pendingRef.current;
+    const sec = { ...p.seconds, [song.pathname]: (p.seconds[song.pathname] ?? 0) + delta };
+    // Une écoute compte après 30 secondes (ou la moitié d'un son court)
+    if (!l.counted && l.listened >= Math.min(30, (dur || 60) / 2)) {
+      l.counted = true;
+      const next = {
+        plays: { ...p.plays, [song.pathname]: (p.plays[song.pathname] ?? 0) + 1 },
+        seconds: sec,
+        history: [{ p: song.pathname, t: Date.now() }, ...p.history].slice(0, 100),
+      };
+      savePending(next);
+      pendingRef.current = next;
+      flushStats();
+    } else {
+      // Sauvegarde légère du temps d'écoute toutes les ~10 s
+      const next = { ...p, seconds: sec };
+      pendingRef.current = next;
+      if (Math.floor(l.listened) % 10 === 0) savePending(next);
+    }
+  }
 
   // Volume mémorisé entre les visites
   useEffect(() => {
@@ -278,9 +445,9 @@ export default function Player({
   }, [reverb]);
 
   const speedPresets: [string, number][] = [
-    ["Slowed", 0.8],
+    ["Slowed", 0.85],
     ["Normal", 1],
-    ["Spedup", 1.25],
+    ["Spedup", 1.15],
   ];
   const speedLabel = speed === 1 ? "1×" : `${speed.toFixed(2).replace(/0$/, "")}×`;
 
@@ -293,8 +460,8 @@ export default function Player({
     ms.metadata = current
       ? new MediaMetadata({
           title: current.title,
-          artist: current.artist ?? "Muisic",
-          album: playlist?.name ?? "Muisic",
+          artist: current.artist ?? "Mewzic",
+          album: playlist?.name ?? "Mewzic",
           artwork: current.cover
             ? [{ src: current.cover, sizes: "512x512" }]
             : [{ src: "/icon.svg", sizes: "512x512", type: "image/svg+xml" }],
@@ -375,6 +542,53 @@ export default function Player({
     });
   }
 
+  function playNext(song: PlayerSong) {
+    setUpNext((q) => [song.pathname, ...q.filter((p) => p !== song.pathname)]);
+    setMenuFor(null);
+    flash(`« ${song.title} » sera lu ensuite`);
+  }
+
+  function addToQueue(song: PlayerSong) {
+    setUpNext((q) => [...q.filter((p) => p !== song.pathname), song.pathname]);
+    setMenuFor(null);
+    flash(`« ${song.title} » ajouté à la file`);
+  }
+
+  function flash(msg: string) {
+    setBusy(msg);
+    setTimeout(() => setBusy((b) => (b === msg ? null : b)), 2000);
+  }
+
+  // Import depuis un lien direct vers un fichier audio
+  async function importFromLink() {
+    const url = window.prompt("Colle le lien du fichier audio (Google Drive, Dropbox, lien .mp3…)");
+    if (!url?.trim()) return;
+    const targetPlaylist = playlist?.id ?? null;
+    await run("Import du son…", async () => {
+      const res = await fetch("/api/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = (await res.json()) as { pathname?: string; url?: string; error?: string };
+      if (!data.pathname || !data.url) throw new Error(data.error || "Import impossible");
+      setBusy("Lecture des infos du son…");
+      const meta: { title?: string; artist?: string; cover?: string } = {};
+      try {
+        const blob = await fetch(data.url).then((r) => r.blob());
+        const tags = await readTags(blob);
+        meta.title = tags.title;
+        meta.artist = tags.artist;
+        if (tags.picture) {
+          const pic = new Blob([tags.picture.data as BlobPart], { type: tags.picture.format });
+          meta.cover = await uploadCover(tags.title || "import", pic, tags.picture.format);
+        }
+      } catch {}
+      await saveUploads([{ pathname: data.pathname, meta }], targetPlaylist);
+      await refreshSongs();
+    });
+  }
+
   async function searchArtwork(q: string) {
     setArtResults(null);
     const res = await fetch(`/api/artwork?q=${encodeURIComponent(q)}`);
@@ -442,10 +656,13 @@ export default function Player({
   return (
     <div className="app">
       <header className="top">
-        <h1>Muisic</h1>
+        <h1>Mewzic</h1>
         <div className="top-actions">
           <button className="primary" onClick={() => fileRef.current?.click()}>
             + Ajouter
+          </button>
+          <button className="ghost small link-btn" onClick={importFromLink} title="Importer depuis un lien">
+            🔗 Lien
           </button>
           <form action={logout}>
             <button className="ghost" title="Se déconnecter">⎋</button>
@@ -461,6 +678,9 @@ export default function Player({
         </button>
         <button className={view === "liked" ? "chip on" : "chip"} onClick={() => setView("liked")}>
           ♥ Aimés{likedList.length ? ` (${likedList.length})` : ""}
+        </button>
+        <button className={view === "stats" ? "chip on" : "chip"} onClick={() => setView("stats")}>
+          📊 Stats
         </button>
         {playlists.map((p) => (
           <button key={p.id} className={view === p.id ? "chip on" : "chip"} onClick={() => setView(p.id)}>
@@ -526,6 +746,80 @@ export default function Player({
         </ul>
       )}
 
+      {view === "stats" ? (
+        <section className="stats">
+          <div className="stat-cards">
+            <div>
+              <strong>{totalPlays}</strong>
+              <span>écoutes</span>
+            </div>
+            <div>
+              <strong>{formatDuration(totalSeconds)}</strong>
+              <span>de musique</span>
+            </div>
+            <div>
+              <strong>{Object.values(mergedStats).filter((v) => v.plays > 0).length}</strong>
+              <span>sons écoutés</span>
+            </div>
+          </div>
+
+          <h3>Les plus écoutés</h3>
+          {topSongs.length === 0 ? (
+            <p className="empty">Pas encore d'écoutes. Un son compte après 30 secondes de lecture.</p>
+          ) : (
+            <ol className="songs top">
+              {topSongs.map(({ song, plays, seconds }, i) => (
+                <li key={song.pathname}>
+                  <button className="song" onClick={() => playSong(song, topSongs.map((x) => x.song))}>
+                    <span className="rank">{i + 1}</span>
+                    <Cover song={song} />
+                    <span className="meta">
+                      <span className="title">{song.title}</span>
+                      <span className="artist">
+                        {plays} écoute{plays > 1 ? "s" : ""} · {formatDuration(seconds)}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+
+          <h3>Écoutés récemment</h3>
+          {recent.length === 0 ? (
+            <p className="empty">Rien pour l'instant.</p>
+          ) : (
+            <ul className="songs">
+              {recent.map(({ song, t }) => (
+                <li key={song.pathname + t}>
+                  <button className="song" onClick={() => playSong(song, recent.map((x) => x.song))}>
+                    <Cover song={song} />
+                    <span className="meta">
+                      <span className="title">{song.title}</span>
+                      <span className="artist">{ago(t)}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {totalPlays > 0 && (
+            <button
+              className="ghost small danger reset-stats"
+              onClick={() => {
+                if (window.confirm("Remettre toutes les stats à zéro ?"))
+                  run("Remise à zéro…", async () => {
+                    await resetStats();
+                    savePending({ plays: {}, seconds: {}, history: [] });
+                  });
+              }}
+            >
+              Remettre les stats à zéro
+            </button>
+          )}
+        </section>
+      ) : (
+      <>
       <input
         className="search"
         type="search"
@@ -571,6 +865,85 @@ export default function Player({
             </li>
           ))}
         </ul>
+      )}
+      </>
+      )}
+
+      {showQueue && (
+        <div className="sheet-backdrop" onClick={() => setShowQueue(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <p className="sheet-label">En cours</p>
+            {current ? (
+              <div className="q-row">
+                <Cover song={current} size={40} />
+                <span className="meta">
+                  <span className="title">{current.title}</span>
+                  {current.artist && <span className="artist">{current.artist}</span>}
+                </span>
+              </div>
+            ) : (
+              <p className="sheet-hint">Rien en lecture.</p>
+            )}
+
+            <div className="q-head">
+              <p className="sheet-label">Dans la file</p>
+              {upcoming.manual.length > 0 && (
+                <button className="ghost small" onClick={() => setUpNext([])}>
+                  Vider
+                </button>
+              )}
+            </div>
+            {upcoming.manual.length === 0 ? (
+              <p className="sheet-hint">Utilise ⋯ → « Lire ensuite » ou « Ajouter à la file d'attente » sur un son.</p>
+            ) : (
+              upcoming.manual.map((song, i) => (
+                <div className="q-row" key={song.pathname}>
+                  <Cover song={song} size={40} />
+                  <span className="meta">
+                    <span className="title">{song.title}</span>
+                    {song.artist && <span className="artist">{song.artist}</span>}
+                  </span>
+                  <button
+                    className="ghost small"
+                    disabled={i === 0}
+                    onClick={() =>
+                      setUpNext((q) => {
+                        const n = [...q];
+                        [n[i - 1], n[i]] = [n[i], n[i - 1]];
+                        return n;
+                      })
+                    }
+                    title="Monter"
+                  >
+                    ↑
+                  </button>
+                  <button className="ghost small" onClick={() => setUpNext((q) => q.filter((p) => p !== song.pathname))} title="Retirer">
+                    ✕
+                  </button>
+                </div>
+              ))
+            )}
+
+            {upcoming.rest.length > 0 && (
+              <>
+                <p className="sheet-label">Ensuite</p>
+                {upcoming.rest.map((song) => (
+                  <button className="q-row q-btn" key={song.pathname} onClick={() => playSong(song)}>
+                    <Cover song={song} size={40} />
+                    <span className="meta">
+                      <span className="title">{song.title}</span>
+                      {song.artist && <span className="artist">{song.artist}</span>}
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
+            {shuffle && <p className="sheet-hint">Mode aléatoire activé : la suite est tirée au hasard après la file.</p>}
+            <button className="sheet-item close" onClick={() => setShowQueue(false)}>
+              Fermer
+            </button>
+          </div>
+        </div>
       )}
 
       {menuFor && (
@@ -630,6 +1003,12 @@ export default function Player({
               }}
             >
               🖼 Choisir une pochette (image)
+            </button>
+            <button className="sheet-item" onClick={() => playNext(menuFor)}>
+              ⏭ Lire ensuite
+            </button>
+            <button className="sheet-item" onClick={() => addToQueue(menuFor)}>
+              ☰ Ajouter à la file d'attente
             </button>
             <button className="sheet-item" onClick={() => openArtSearch(menuFor)}>
               🌐 Chercher une pochette en ligne
@@ -751,6 +1130,13 @@ export default function Player({
           <button className={`ghost ${repeat ? "on" : ""}`} onClick={() => setRepeat((r) => !r)} title="Répéter le son">
             ↻
           </button>
+          <button
+            className={`ghost ${showQueue ? "on" : ""} queue-btn`}
+            onClick={() => setShowQueue((v) => !v)}
+            title="File d'attente"
+          >
+            ☰{upNext.length > 0 && <span className="badge">{upNext.length}</span>}
+          </button>
           <div className="volume">
             <button
               className={`ghost speed-btn ${showSpeed || speed !== 1 || reverb ? "on" : ""}`}
@@ -827,9 +1213,15 @@ export default function Player({
           ref={audioRef}
           crossOrigin="anonymous"
           preload="metadata"
-          onPlay={() => setPlaying(true)}
+          onPlay={(e) => {
+            setPlaying(true);
+            listen.current.lastT = e.currentTarget.currentTime;
+          }}
           onPause={() => setPlaying(false)}
-          onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => {
+            setTime(e.currentTarget.currentTime);
+            trackTime(e.currentTarget.currentTime, e.currentTarget.duration);
+          }}
           onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
           onEnded={() => {
             if (repeat && audioRef.current) {

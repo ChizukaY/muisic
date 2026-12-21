@@ -1,7 +1,7 @@
 [package]
 name = "muisic"
-version = "0.2.0"
-description = "Muisic pour Windows"
+version = "0.3.0"
+description = "Mewzic pour Windows"
 edition = "2021"
 
 [build-dependencies]

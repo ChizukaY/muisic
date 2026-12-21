@@ -3,7 +3,15 @@ import { unstable_cache } from "next/cache";
 
 export type SongMeta = { title?: string; artist?: string; cover?: string };
 export type Playlist = { id: string; name: string; songs: string[] };
-export type Library = { songs: Record<string, SongMeta>; playlists: Playlist[]; liked?: string[] };
+export type SongStats = { plays: number; seconds: number; last: number };
+export type HistoryEntry = { p: string; t: number };
+export type Library = {
+  songs: Record<string, SongMeta>;
+  playlists: Playlist[];
+  liked?: string[];
+  stats?: Record<string, SongStats>;
+  history?: HistoryEntry[];
+};
 
 export const LIBRARY_TAG = "library";
 
@@ -34,7 +42,7 @@ async function readVersion(latest: { url: string } | null): Promise<Library> {
     // Première fois : reprend la playlist « Liked » créée à la main
     const liked =
       data.liked ?? playlists.find((p) => /^(liked|aim[ée]s?|likes?)$/i.test(p.name.trim()))?.songs.slice() ?? [];
-    return { songs: data.songs ?? {}, playlists, liked };
+    return { songs: data.songs ?? {}, playlists, liked, stats: data.stats ?? {}, history: data.history ?? [] };
   } catch {
     return empty();
   }

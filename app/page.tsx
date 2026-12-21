@@ -15,5 +15,11 @@ export default async function Home() {
       return { ...s, title: meta.title || s.title, artist: meta.artist ?? null, cover: meta.cover ?? null };
     })
     .sort((a, b) => a.title.localeCompare(b.title, "fr"));
-  return <Player songs={songs} playlists={library.playlists} liked={library.liked ?? []} />;
+  return <Player
+      songs={songs}
+      playlists={library.playlists}
+      liked={library.liked ?? []}
+      stats={library.stats ?? {}}
+      history={library.history ?? []}
+    />;
 }

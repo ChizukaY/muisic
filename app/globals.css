@@ -154,3 +154,22 @@ input { font: inherit; color: inherit; }
 .heart { font-size: 20px; line-height: 1; padding: 8px; }
 .heart.liked { color: var(--accent); }
 .now .meta { flex: 1; }
+
+/* File d'attente */
+.queue-btn { position: relative; }
+.badge { position: absolute; top: 2px; right: 0; background: var(--accent); color: #fff; font-size: 10px; border-radius: 999px; padding: 1px 5px; }
+.q-head { display: flex; justify-content: space-between; align-items: center; }
+.q-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; width: 100%; text-align: left; }
+.q-row .meta { flex: 1; }
+.q-btn:hover .title { color: var(--accent); }
+.link-btn { font-size: 14px !important; }
+
+/* Stats */
+.stats h3 { margin: 22px 0 6px; font-size: 16px; }
+.stat-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+.stat-cards div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 2px; }
+.stat-cards strong { font-size: 20px; color: var(--accent); }
+.stat-cards span { color: var(--muted); font-size: 12px; }
+.songs.top { padding: 0; }
+.rank { width: 18px; text-align: right; color: var(--muted); font-weight: 700; flex-shrink: 0; }
+.reset-stats { margin: 18px auto 0; display: block; }
