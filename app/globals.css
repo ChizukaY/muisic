@@ -154,3 +154,22 @@ input { font: inherit; color: inherit; }
 .heart { font-size: 20px; line-height: 1; padding: 8px; }
 .heart.liked { color: var(--accent); }
 .now .meta { flex: 1; }
+
+a.ghost { text-decoration: none; }
+
+/* Pages compte et administration */
+.page { max-width: 560px; margin: 0 auto; padding: 16px; padding-top: calc(16px + env(safe-area-inset-top)); }
+.page h1 { font-size: 24px; margin: 8px 0 16px; }
+.page h2 { font-size: 17px; margin: 28px 0 10px; color: var(--muted); font-weight: 600; }
+.page a.back { color: var(--muted); text-decoration: none; }
+.page form.stack { display: grid; gap: 10px; }
+.page input { padding: 12px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); outline: none; }
+.page input:focus { border-color: var(--accent); }
+.page .msg { margin: 0; color: var(--muted); }
+.page .msg.error { color: var(--accent); }
+.users { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.users li { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--panel); border-radius: 12px; }
+.users .who { flex: 1; min-width: 0; }
+.users .who small { display: block; color: var(--muted); }
+.users button { padding: 6px 10px; border-radius: 8px; color: var(--muted); border: 1px solid var(--line); font-size: 14px; }
+.users button.danger { color: var(--accent); }

@@ -1,0 +1,9 @@
+# SITE_ADDRESS = ton adresse (ex. muisic-mehdi.duckdns.org) : Caddy obtient tout seul le certificat HTTPS.
+# Laisse « :80 » pour un usage local sans HTTPS.
+{$SITE_ADDRESS} {
+	encode gzip zstd
+	request_body {
+		max_size 250MB
+	}
+	reverse_proxy app:3000
+}
