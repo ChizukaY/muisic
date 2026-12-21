@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { updateTag } from "next/cache";
 import { AUTH_COOKIE, isLoggedIn, tokenForPassword } from "@/lib/auth";
 import { SONGS_PREFIX, SONGS_TAG } from "@/lib/songs";
-import { LIBRARY_TAG, readLibraryFresh, writeLibrary, type Library, type SongMeta } from "@/lib/library";
+import { LIBRARY_TAG, updateLibrary, type Library, type SongMeta } from "@/lib/library";
 
 export async function login(_prev: string | null, formData: FormData): Promise<string | null> {
   const password = String(formData.get("password") ?? "");
@@ -33,9 +33,7 @@ async function requireLogin() {
 
 async function mutateLibrary(fn: (lib: Library) => void) {
   await requireLogin();
-  const lib = await readLibraryFresh();
-  fn(lib);
-  await writeLibrary(lib);
+  await updateLibrary(fn);
   updateTag(LIBRARY_TAG);
 }
 
