@@ -1,0 +1,106 @@
+# Muisic auto-hébergé : site + base PostgreSQL + HTTPS (Caddy) + sauvegarde quotidienne
+# Démarrer : docker compose up -d --build   (réglages dans le fichier .env, voir .env.example)
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: muisic
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Renseigne DB_PASSWORD dans .env}
+      POSTGRES_DB: muisic
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U muisic"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://muisic:${DB_PASSWORD}@db:5432/muisic
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Renseigne ADMIN_PASSWORD dans .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    volumes:
+      - ./data/media:/data/media
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # Copie de la base chaque jour dans ./backups (environ une semaine gardée)
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DB_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          f=/backups/muisic-$$(date +%Y-%m-%d).sql.gz
+          pg_dump -h db -U muisic muisic | gzip > "$$f.tmp" && mv "$$f.tmp" "$$f" && echo "Sauvegarde : $$f"
+          find /backups -name 'muisic-*.sql.gz' -mtime +7 -delete
+          sleep 86400
+        done
+
+  # Garde l'adresse DuckDNS à jour quand l'IP de ta box change (activé avec COMPOSE_PROFILES=duckdns)
+  duckdns:
+    image: alpine:3
+    profiles: [duckdns]
+    restart: unless-stopped
+    environment:
+      DUCKDNS_DOMAIN: ${DUCKDNS_DOMAIN:-}
+      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          wget -qO- "https://www.duckdns.org/update?domains=$${DUCKDNS_DOMAIN}&token=$${DUCKDNS_TOKEN}&ip=" && echo
+          sleep 300
+        done
+
+  # Import unique depuis Vercel : docker compose --profile import run --rm import
+  import:
+    build:
+      context: .
+      target: builder
+    profiles: [import]
+    user: node
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://muisic:${DB_PASSWORD}@db:5432/muisic
+      MEDIA_DIR: /data/media
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      BLOB_READ_WRITE_TOKEN: ${BLOB_READ_WRITE_TOKEN:-}
+    volumes:
+      - ./data/media:/data/media
+    command: ["node", "scripts/import-vercel.mjs"]
+
+volumes:
+  db:
+  caddy_data:
+  caddy_config:

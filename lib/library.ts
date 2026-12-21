@@ -1,62 +1,19 @@
-import { del, list, put } from "@vercel/blob";
-import { unstable_cache } from "next/cache";
+import { db } from "./db";
 
 export type SongMeta = { title?: string; artist?: string; cover?: string };
 export type Playlist = { id: string; name: string; songs: string[] };
-export type Library = { songs: Record<string, SongMeta>; playlists: Playlist[]; liked?: string[] };
 
-export const LIBRARY_TAG = "library";
-
-const empty = (): Library => ({ songs: {}, playlists: [] });
-
-// Chaque sauvegarde crée un nouveau fichier data/library-<horodatage>-<aléatoire>.json.
-// Un fichier neuf n'est jamais en cache sur le CDN, donc on lit toujours la bonne version.
-const PREFIX = "data/library-";
-
-async function latestVersion() {
-  const { blobs } = await list({ prefix: PREFIX, limit: 1000 });
-  blobs.sort((a, b) => (a.pathname < b.pathname ? 1 : -1));
-  return { latest: blobs[0] ?? null, all: blobs };
-}
-
-async function readVersion(latest: { url: string } | null): Promise<Library> {
-  if (!latest) {
-    // Ancien format : un seul fichier data/library.json
-    const { blobs } = await list({ prefix: "data/library.json", limit: 1 });
-    if (!blobs[0]) return empty();
-    latest = blobs[0];
-  }
-  const res = await fetch(latest.url, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Lecture de la bibliothèque impossible (${res.status})`);
-  try {
-    const data = (await res.json()) as Partial<Library>;
-    const playlists = data.playlists ?? [];
-    // Première fois : reprend la playlist « Liked » créée à la main
-    const liked =
-      data.liked ?? playlists.find((p) => /^(liked|aim[ée]s?|likes?)$/i.test(p.name.trim()))?.songs.slice() ?? [];
-    return { songs: data.songs ?? {}, playlists, liked };
-  } catch {
-    return empty();
-  }
-}
-
-export async function readLibraryFresh(): Promise<Library> {
-  return readVersion((await latestVersion()).latest);
-}
-
-export const getLibrary = unstable_cache(readLibraryFresh, ["library"], { tags: [LIBRARY_TAG] });
-
-export async function updateLibrary(fn: (lib: Library) => void): Promise<void> {
-  const { latest, all } = await latestVersion();
-  const lib = await readVersion(latest);
-  fn(lib);
-  const stamp = Date.now().toString().padStart(15, "0");
-  await put(`${PREFIX}${stamp}.json`, JSON.stringify(lib), {
-    access: "public",
-    addRandomSuffix: true,
-    contentType: "application/json",
-  });
-  // Garde les 3 versions précédentes au cas où, supprime les plus anciennes
-  const old = all.slice(3).map((b) => b.url);
-  if (old.length) await del(old).catch(() => {});
+/** Playlists et sons aimés d'un compte (les sons eux-mêmes sont communs à tous). */
+export async function getUserLibrary(userId: number): Promise<{ playlists: Playlist[]; liked: string[] }> {
+  const sql = await db();
+  const [playlists, items, liked] = await Promise.all([
+    sql<{ id: string; name: string }[]>`select id, name from playlists where user_id = ${userId} order by created_at, name`,
+    sql<{ playlist_id: string; pathname: string }[]>`
+      select ps.playlist_id, ps.pathname from playlist_songs ps
+      join playlists p on p.id = ps.playlist_id where p.user_id = ${userId} order by ps.position`,
+    sql<{ pathname: string }[]>`select pathname from likes where user_id = ${userId} order by liked_at desc`,
+  ]);
+  const byId = new Map(playlists.map((p) => [p.id, { id: p.id, name: p.name, songs: [] as string[] }]));
+  for (const it of items) byId.get(it.playlist_id)?.songs.push(it.pathname);
+  return { playlists: [...byId.values()], liked: liked.map((l) => l.pathname) };
 }

@@ -1,6 +1,5 @@
 "use client";
 
-import { upload } from "@vercel/blob/client";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -28,6 +27,7 @@ export type PlayerSong = {
   cover: string | null;
   size: number;
   uploadedAt: string;
+  canEdit: boolean;
 };
 
 type Upload = { name: string; progress: number; error?: string };
@@ -61,13 +61,35 @@ async function readTags(blob: Blob): Promise<Extracted> {
   }
 }
 
+// Envoie un fichier au serveur (avec la progression), renvoie son chemin et son adresse
+function uploadFile(
+  folder: "songs" | "covers",
+  name: string,
+  data: Blob,
+  type: string,
+  onProgress?: (percentage: number) => void,
+): Promise<{ pathname: string; url: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/upload?${new URLSearchParams({ folder, name })}`);
+    xhr.setRequestHeader("Content-Type", type);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.((e.loaded / e.total) * 100);
+    xhr.onload = () => {
+      let data: { pathname?: string; url?: string; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status === 200 && data.pathname && data.url) resolve({ pathname: data.pathname, url: data.url });
+      else reject(new Error(data.error || (xhr.status === 413 ? "Fichier trop lourd" : `Échec (${xhr.status})`)));
+    };
+    xhr.onerror = () => reject(new Error("Connexion perdue"));
+    xhr.send(data);
+  });
+}
+
 async function uploadCover(base: string, data: Blob, type: string): Promise<string> {
   const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : "jpg";
-  const res = await upload(`covers/${safeName(base)}.${ext}`, data, {
-    access: "public",
-    handleUploadUrl: "/api/upload",
-    contentType: type || "image/jpeg",
-  });
+  const res = await uploadFile("covers", `${safeName(base)}.${ext}`, data, type || "image/jpeg");
   return res.url;
 }
 
@@ -91,10 +113,12 @@ export default function Player({
   songs,
   playlists,
   liked,
+  user,
 }: {
   songs: PlayerSong[];
   playlists: Playlist[];
   liked: string[];
+  user: { username: string; isAdmin: boolean };
 }) {
   const router = useRouter();
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -319,14 +343,9 @@ export default function Player({
       list.map(async (file, idx) => {
         try {
           const tags = await readTags(file);
-          const res = await upload(`songs/${safeName(file.name)}`, file, {
-            access: "public",
-            handleUploadUrl: "/api/upload",
-            contentType: file.type || "audio/mpeg",
-            multipart: file.size > 50 * 1024 * 1024,
-            onUploadProgress: ({ percentage }) =>
-              setUploads((u) => u.map((x, i) => (i === idx ? { ...x, progress: Math.min(percentage, 95) } : x))),
-          });
+          const res = await uploadFile("songs", safeName(file.name), file, file.type || "audio/mpeg", (percentage) =>
+            setUploads((u) => u.map((x, i) => (i === idx ? { ...x, progress: Math.min(percentage, 95) } : x))),
+          );
           let cover: string | undefined;
           if (tags.picture) {
             const base = file.name.replace(/\.[^.]+$/, "");
@@ -447,6 +466,14 @@ export default function Player({
           <button className="primary" onClick={() => fileRef.current?.click()}>
             + Ajouter
           </button>
+          {user.isAdmin && (
+            <a className="ghost" href="/admin" title="Gérer les comptes">
+              👥
+            </a>
+          )}
+          <a className="ghost" href="/compte" title={`Mon compte (${user.username})`}>
+            👤
+          </a>
           <form action={logout}>
             <button className="ghost" title="Se déconnecter">⎋</button>
           </form>
@@ -622,6 +649,7 @@ export default function Player({
               </div>
             )}
 
+            {menuFor.canEdit && (<>
             <button
               className="sheet-item"
               onClick={() => {
@@ -655,6 +683,7 @@ export default function Player({
             >
               ✕ Supprimer le son
             </button>
+            </>)}
             <button className="sheet-item close" onClick={() => setMenuFor(null)}>
               Fermer
             </button>

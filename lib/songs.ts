@@ -1,44 +1,41 @@
-import { list } from "@vercel/blob";
-import { unstable_cache } from "next/cache";
+import { db } from "./db";
+import { urlFor } from "./media";
 
 export type Song = {
   url: string;
   pathname: string;
   title: string;
+  artist: string | null;
+  cover: string | null;
   size: number;
   uploadedAt: string;
+  uploadedBy: number | null;
 };
 
 export const SONGS_PREFIX = "songs/";
-export const SONGS_TAG = "songs";
 
 export function titleFromPathname(pathname: string): string {
   const file = pathname.slice(pathname.lastIndexOf("/") + 1);
   const noExt = file.replace(/\.[^.]+$/, "");
-  // Retire le suffixe aléatoire ajouté par Vercel Blob
-  return noExt.replace(/-[A-Za-z0-9]{16,}$/, "").replace(/[_]+/g, " ").trim() || file;
+  // Retire le suffixe aléatoire ajouté à l'upload
+  return noExt.replace(/-[A-Za-z0-9_-]{16,}$/, "").replace(/[_]+/g, " ").trim() || file;
 }
 
-// La liste est mise en cache : chaque appel à list() compte dans le quota gratuit.
-export const getSongs = unstable_cache(
-  async (): Promise<Song[]> => {
-    const songs: Song[] = [];
-    let cursor: string | undefined;
-    do {
-      const res = await list({ prefix: SONGS_PREFIX, cursor, limit: 1000 });
-      for (const b of res.blobs) {
-        songs.push({
-          url: b.url,
-          pathname: b.pathname,
-          title: titleFromPathname(b.pathname),
-          size: b.size,
-          uploadedAt: new Date(b.uploadedAt).toISOString(),
-        });
-      }
-      cursor = res.hasMore ? res.cursor : undefined;
-    } while (cursor);
-    return songs.sort((a, b) => a.title.localeCompare(b.title, "fr"));
-  },
-  ["songs-list"],
-  { tags: [SONGS_TAG] },
-);
+export async function getSongs(): Promise<Song[]> {
+  const sql = await db();
+  const rows = await sql<
+    { pathname: string; title: string; artist: string | null; cover: string | null; size: string; uploaded_at: Date; uploaded_by: number | null }[]
+  >`select pathname, title, artist, cover, size, uploaded_at, uploaded_by from songs`;
+  return rows
+    .map((r) => ({
+      url: urlFor(r.pathname),
+      pathname: r.pathname,
+      title: r.title,
+      artist: r.artist,
+      cover: r.cover,
+      size: Number(r.size),
+      uploadedAt: r.uploaded_at.toISOString(),
+      uploadedBy: r.uploaded_by,
+    }))
+    .sort((a, b) => a.title.localeCompare(b.title, "fr"));
+}

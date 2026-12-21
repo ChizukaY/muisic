@@ -3,3 +3,12 @@ node_modules
 .env*.local
 .vercel
 next-env.d.ts
+data/
+backups/
+media/
+.env
+data/
+backups/
+media/
+.env
+tsconfig.tsbuildinfo

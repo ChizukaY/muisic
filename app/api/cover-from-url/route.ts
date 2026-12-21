@@ -1,6 +1,6 @@
-import { put } from "@vercel/blob";
 import { NextResponse } from "next/server";
 import { isLoggedIn } from "@/lib/auth";
+import { saveStream, urlFor } from "@/lib/media";
 import { SONGS_PREFIX } from "@/lib/songs";
 
 // Copie une pochette dans le stockage. Le client enregistre ensuite le lien avec setSongMeta.
@@ -31,12 +31,8 @@ export async function POST(request: Request) {
   const data = await img.arrayBuffer();
   if (data.byteLength > 5 * 1024 * 1024) return NextResponse.json({ error: "Image trop lourde" }, { status: 400 });
 
-  const base = pathname.slice(SONGS_PREFIX.length).replace(/\.[^.]+$/, "");
-  const blob = await put(`covers/${base}.jpg`, data, {
-    access: "public",
-    addRandomSuffix: true,
-    contentType: type,
-    cacheControlMaxAge: 60 * 60 * 24 * 365,
-  });
-  return NextResponse.json({ cover: blob.url });
+  const base = pathname.slice(SONGS_PREFIX.length).replace(/-[A-Za-z0-9_-]{16,}(\.[^.]+)?$/, "");
+  const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : "jpg";
+  const saved = await saveStream("covers", `${base}.${ext}`, new Uint8Array(data), 5 * 1024 * 1024);
+  return NextResponse.json({ cover: urlFor(saved.pathname) });
 }
