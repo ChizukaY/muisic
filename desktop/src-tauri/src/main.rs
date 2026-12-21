@@ -86,7 +86,7 @@ fn main() {
                 .min_inner_size(360.0, 560.0)
                 .decorations(false)
                 .shadow(true)
-                .background_color(tauri::window::Color(15, 15, 20, 255))
+                .background_color(tauri::window::Color(10, 22, 36, 255))
                 .additional_browser_args(BROWSER_ARGS)
                 .initialization_script(include_str!("titlebar.js"))
                 .build()?;

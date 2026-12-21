@@ -1,6 +1,6 @@
 [package]
 name = "muisic"
-version = "0.3.0"
+version = "0.3.1"
 description = "Mewzic pour Windows"
 edition = "2021"
 

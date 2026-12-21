@@ -7,6 +7,7 @@ export default function LoginPage() {
   const [error, formAction, pending] = useActionState(login, null);
   return (
     <main className="login">
+      <img className="logo" src="/icon-192.png" alt="" />
       <h1>Mewzic</h1>
       <form action={formAction}>
         <input

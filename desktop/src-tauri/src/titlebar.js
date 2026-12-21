@@ -13,12 +13,12 @@
     var style = document.createElement("style");
     style.textContent =
       "#muisic-titlebar{position:fixed;top:0;left:0;right:0;height:" + H + "px;z-index:2147483647;display:flex;align-items:center;" +
-      "background:rgba(15,15,20,.92);backdrop-filter:blur(12px);border-bottom:1px solid #22222c;user-select:none;-webkit-user-select:none;" +
-      "font:600 13px system-ui,'Segoe UI',sans-serif;color:#f2f2f5}" +
+      "background:rgba(16,40,66,.92);backdrop-filter:blur(12px);border-bottom:1px solid #1f3a58;user-select:none;-webkit-user-select:none;" +
+      "font:600 13px system-ui,'Segoe UI',sans-serif;color:#f0f7ff}" +
       "#muisic-titlebar .mt-drag{flex:1;height:100%;display:flex;align-items:center;gap:8px;padding-left:12px}" +
-      "#muisic-titlebar .mt-dot{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#ff5c8a,#b23cff);display:grid;place-items:center;font-size:10px;color:#fff}" +
-      "#muisic-titlebar button{width:46px;height:100%;border:0;background:none;color:#8b8b99;font:400 15px 'Segoe UI Symbol',system-ui;cursor:default;display:grid;place-items:center}" +
-      "#muisic-titlebar button:hover{background:#2a2a35;color:#fff}" +
+      "#muisic-titlebar .mt-dot{width:16px;height:16px;border-radius:5px;background:url(/icon-192.png) center/cover;display:inline-block}" +
+      "#muisic-titlebar button{width:46px;height:100%;border:0;background:none;color:#8fa9c6;font:400 15px 'Segoe UI Symbol',system-ui;cursor:default;display:grid;place-items:center}" +
+      "#muisic-titlebar button:hover{background:#1f3a58;color:#fff}" +
       "#muisic-titlebar button.mt-close:hover{background:#e81123;color:#fff}" +
       "html{padding-top:" + H + "px!important;box-sizing:border-box}" +
       ".sheet-backdrop{top:" + H + "px!important}";
@@ -27,7 +27,7 @@
     var bar = document.createElement("div");
     bar.id = "muisic-titlebar";
     bar.innerHTML =
-      '<div class="mt-drag" data-tauri-drag-region><span class="mt-dot" data-tauri-drag-region>♪</span><span data-tauri-drag-region>Mewzic</span></div>' +
+      '<div class="mt-drag" data-tauri-drag-region><span class="mt-dot" data-tauri-drag-region></span><span data-tauri-drag-region>Mewzic</span></div>' +
       '<button class="mt-min" title="Réduire">&#xE921;</button>' +
       '<button class="mt-max" title="Agrandir">&#xE922;</button>' +
       '<button class="mt-close" title="Fermer (Mewzic continue en arrière-plan)">&#xE8BB;</button>';

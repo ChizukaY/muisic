@@ -464,7 +464,7 @@ export default function Player({
           album: playlist?.name ?? "Mewzic",
           artwork: current.cover
             ? [{ src: current.cover, sizes: "512x512" }]
-            : [{ src: "/icon.svg", sizes: "512x512", type: "image/svg+xml" }],
+            : [{ src: "/icon-512.png", sizes: "512x512", type: "image/png" }],
         })
       : null;
     ms.setActionHandler("play", () => audioRef.current?.play());
@@ -656,7 +656,10 @@ export default function Player({
   return (
     <div className="app">
       <header className="top">
-        <h1>Mewzic</h1>
+        <h1>
+          <img className="logo" src="/icon-192.png" alt="" />
+          Mewzic
+        </h1>
         <div className="top-actions">
           <button className="primary" onClick={() => fileRef.current?.click()}>
             + Ajouter
