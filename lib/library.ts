@@ -1,4 +1,4 @@
-import { get, put } from "@vercel/blob";
+import { head, put } from "@vercel/blob";
 import { unstable_cache } from "next/cache";
 
 export type SongMeta = { title?: string; artist?: string; cover?: string };
@@ -15,21 +15,34 @@ export async function readLibraryFresh(): Promise<Library> {
   return (await readLibraryWithEtag()).lib;
 }
 
+const normEtag = (e: string | null | undefined) => (e ?? "").replace(/^W\//, "").replace(/"/g, "");
+
+// Le CDN garde en cache les fichiers publics : on demande l'etag à jour à l'API (head),
+// puis on télécharge une version qui correspond à cet etag.
 export async function readLibraryWithEtag(): Promise<{ lib: Library; etag: string | null }> {
-  let res;
+  let meta;
   try {
-    res = await get(LIBRARY_PATH, { access: "public", useCache: false });
+    meta = await head(LIBRARY_PATH);
   } catch (e) {
     if ((e as Error).name === "BlobNotFoundError") return { lib: empty(), etag: null };
     throw e;
   }
-  if (!res || !res.stream) return { lib: empty(), etag: null };
-  const text = await new Response(res.stream).text();
+  let text = "";
+  for (let i = 0; i < 5; i++) {
+    const res = await fetch(`${meta.url}?v=${encodeURIComponent(normEtag(meta.etag))}${i ? `-${i}-${Date.now()}` : ""}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`Lecture de la bibliothèque impossible (${res.status})`);
+    text = await res.text();
+    const got = res.headers.get("etag");
+    if (!got || normEtag(got) === normEtag(meta.etag)) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
   try {
     const data = JSON.parse(text) as Partial<Library>;
-    return { lib: { songs: data.songs ?? {}, playlists: data.playlists ?? [] }, etag: res.blob.etag };
+    return { lib: { songs: data.songs ?? {}, playlists: data.playlists ?? [] }, etag: meta.etag };
   } catch {
-    return { lib: empty(), etag: res.blob.etag };
+    return { lib: empty(), etag: meta.etag };
   }
 }
 
