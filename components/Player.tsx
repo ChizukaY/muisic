@@ -263,6 +263,39 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
     });
   }
 
+  // Récupère les pochettes intégrées de tous les sons qui n'en ont pas encore
+  async function extractAllCovers() {
+    const missing = songs.filter((s) => !s.cover);
+    if (!missing.length) {
+      setBusy("Tous les sons ont déjà une pochette");
+      setTimeout(() => setBusy(null), 2500);
+      return;
+    }
+    const found: { pathname: string; meta: { cover?: string; artist?: string } }[] = [];
+    for (let i = 0; i < missing.length; i++) {
+      const song = missing[i];
+      setBusy(`Pochettes : ${i + 1}/${missing.length}…`);
+      try {
+        const blob = await fetch(song.url).then((r) => r.blob());
+        const tags = await readTags(blob);
+        if (!tags.picture) continue;
+        const pic = new Blob([tags.picture.data as BlobPart], { type: tags.picture.format });
+        const cover = await uploadCover(song.title, pic, tags.picture.format);
+        found.push({ pathname: song.pathname, meta: { cover, artist: song.artist ? undefined : tags.artist } });
+      } catch {
+        // on passe au suivant
+      }
+    }
+    if (found.length) await saveUploads(found, null);
+    router.refresh();
+    const none = missing.length - found.length;
+    setBusy(
+      `${found.length} pochette${found.length > 1 ? "s" : ""} ajoutée${found.length > 1 ? "s" : ""}` +
+        (none ? `, ${none} son${none > 1 ? "s" : ""} sans pochette dans le fichier` : ""),
+    );
+    setTimeout(() => setBusy(null), 6000);
+  }
+
   async function onNewPlaylist(addSong?: PlayerSong) {
     const name = window.prompt("Nom de la playlist");
     if (!name?.trim()) return;
@@ -320,6 +353,11 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
         <button className="chip add" onClick={() => onNewPlaylist()}>
           + Playlist
         </button>
+        {songs.some((s) => !s.cover) && (
+          <button className="chip add" disabled={!!busy} onClick={extractAllCovers}>
+            🖼 Récupérer les pochettes
+          </button>
+        )}
       </nav>
 
       {playlist && (
