@@ -16,7 +16,7 @@
       "background:rgba(16,40,66,.92);backdrop-filter:blur(12px);border-bottom:1px solid #1f3a58;user-select:none;-webkit-user-select:none;" +
       "font:600 13px system-ui,'Segoe UI',sans-serif;color:#f0f7ff}" +
       "#muisic-titlebar .mt-drag{flex:1;height:100%;display:flex;align-items:center;gap:8px;padding-left:12px}" +
-      "#muisic-titlebar .mt-dot{width:16px;height:16px;border-radius:5px;background:url(/icon-192.png) center/cover;display:inline-block}" +
+      "#muisic-titlebar .mt-dot{width:16px;height:16px;border-radius:5px;background:url(/logo-192.png) center/cover;display:inline-block}" +
       "#muisic-titlebar button{width:46px;height:100%;border:0;background:none;color:#8fa9c6;font:400 15px 'Segoe UI Symbol',system-ui;cursor:default;display:grid;place-items:center}" +
       "#muisic-titlebar button:hover{background:#1f3a58;color:#fff}" +
       "#muisic-titlebar button.mt-close:hover{background:#e81123;color:#fff}" +
