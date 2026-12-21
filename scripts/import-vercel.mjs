@@ -72,7 +72,9 @@ for (const b of [...songs, ...covers]) {
 }
 
 // Bibliothèque (titres, artistes, pochettes, playlists, favoris) : le fichier le plus récent
-const libs = (await listAll("data/library")).sort((a, b) => (a.pathname < b.pathname ? 1 : -1));
+// Les versions récentes sont data/library-<horodatage>-*.json ; data/library.json est l'ancien format
+let libs = (await listAll("data/library-")).sort((a, b) => (a.pathname < b.pathname ? 1 : -1));
+if (!libs.length) libs = await listAll("data/library.json");
 const lib = libs[0] ? await (await fetch(libs[0].url, { cache: "no-store" })).json() : {};
 const meta = lib.songs ?? {};
 
