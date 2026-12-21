@@ -14,6 +14,7 @@ import {
   saveUploads,
   removeFromPlaylist,
   renamePlaylist,
+  setLiked,
   setSongMeta,
 } from "@/app/actions";
 import type { Playlist } from "@/lib/library";
@@ -86,7 +87,15 @@ function Cover({ song, size = 44 }: { song: PlayerSong | null; size?: number }) 
   );
 }
 
-export default function Player({ songs, playlists }: { songs: PlayerSong[]; playlists: Playlist[] }) {
+export default function Player({
+  songs,
+  playlists,
+  liked,
+}: {
+  songs: PlayerSong[];
+  playlists: Playlist[];
+  liked: string[];
+}) {
   const router = useRouter();
   const audioRef = useRef<HTMLAudioElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -116,23 +125,41 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
   const [artQuery, setArtQuery] = useState("");
   const [artResults, setArtResults] = useState<ArtworkResult[] | null>(null);
 
+  // Sons aimés : mis à jour tout de suite à l'écran, puis enregistrés
+  const [likedList, setLikedList] = useState<string[]>(liked);
+  useEffect(() => setLikedList(liked), [liked]);
+  const likedSet = useMemo(() => new Set(likedList), [likedList]);
+
+  async function toggleLike(song: PlayerSong) {
+    const now = !likedSet.has(song.pathname);
+    setLikedList((l) => (now ? [song.pathname, ...l.filter((p) => p !== song.pathname)] : l.filter((p) => p !== song.pathname)));
+    try {
+      await setLiked(song.pathname, now);
+      router.refresh();
+    } catch {
+      setLikedList(liked);
+    }
+  }
+
   const byPath = useMemo(() => new Map(songs.map((s) => [s.pathname, s])), [songs]);
   const playlist = playlists.find((p) => p.id === view) ?? null;
   const menuFor = menuRaw ? (byPath.get(menuRaw.pathname) ?? menuRaw) : null;
 
   useEffect(() => {
-    if (view !== "all" && !playlist) setView("all");
+    if (view !== "all" && view !== "liked" && !playlist) setView("all");
   }, [view, playlist]);
 
   const viewSongs = useMemo(() => {
     const base = playlist
       ? playlist.songs.map((p) => byPath.get(p)).filter((s): s is PlayerSong => !!s)
-      : songs;
+      : view === "liked"
+        ? likedList.map((p) => byPath.get(p)).filter((s): s is PlayerSong => !!s)
+        : songs;
     const q = query.trim().toLowerCase();
     return q
       ? base.filter((s) => s.title.toLowerCase().includes(q) || s.artist?.toLowerCase().includes(q))
       : base;
-  }, [playlist, songs, byPath, query]);
+  }, [playlist, songs, byPath, query, view, likedList]);
 
   const current = songs.find((s) => s.url === currentUrl) ?? null;
 
@@ -465,6 +492,9 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
         <button className={view === "all" ? "chip on" : "chip"} onClick={() => setView("all")}>
           Tous les sons
         </button>
+        <button className={view === "liked" ? "chip on" : "chip"} onClick={() => setView("liked")}>
+          ♥ Aimés{likedList.length ? ` (${likedList.length})` : ""}
+        </button>
         {playlists.map((p) => (
           <button key={p.id} className={view === p.id ? "chip on" : "chip"} onClick={() => setView(p.id)}>
             {p.name}
@@ -544,7 +574,9 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
 
       {viewSongs.length === 0 ? (
         <p className="empty">
-          {playlist
+          {view === "liked"
+            ? "Aucun son aimé pour l'instant. Touche le ♡ à côté d'un son pour l'ajouter ici."
+            : playlist
             ? "Cette playlist est vide. Ajoute des sons avec le bouton ⋯ à côté d'un son, ou uploade directement ici."
             : songs.length
               ? "Aucun résultat."
@@ -563,6 +595,13 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
                   </span>
                   {song.artist && <span className="artist">{song.artist}</span>}
                 </span>
+              </button>
+              <button
+                className={`ghost heart ${likedSet.has(song.pathname) ? "liked" : ""}`}
+                onClick={() => toggleLike(song)}
+                title={likedSet.has(song.pathname) ? "Ne plus aimer" : "Aimer"}
+              >
+                {likedSet.has(song.pathname) ? "♥" : "♡"}
               </button>
               <button className="ghost small" onClick={() => setMenuFor(song)} title="Options">
                 ⋯
@@ -708,6 +747,15 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
             <span className="title">{current ? current.title : "Choisis un son"}</span>
             {current?.artist && <span className="artist">{current.artist}</span>}
           </div>
+          {current && (
+            <button
+              className={`ghost heart ${likedSet.has(current.pathname) ? "liked" : ""}`}
+              onClick={() => toggleLike(current)}
+              title={likedSet.has(current.pathname) ? "Ne plus aimer" : "Aimer"}
+            >
+              {likedSet.has(current.pathname) ? "♥" : "♡"}
+            </button>
+          )}
         </div>
         <div className="seek">
           <span>{formatTime(time)}</span>

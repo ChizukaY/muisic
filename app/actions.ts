@@ -51,6 +51,7 @@ export async function deleteSong(pathname: string) {
     if (cover) del(cover).catch(() => {});
     delete lib.songs[pathname];
     for (const p of lib.playlists) p.songs = p.songs.filter((s) => s !== pathname);
+    lib.liked = (lib.liked ?? []).filter((s) => s !== pathname);
   });
   updateTag(SONGS_TAG);
 }
@@ -134,5 +135,14 @@ export async function moveInPlaylist(id: string, pathname: string, dir: -1 | 1) 
     const j = i + dir;
     if (i < 0 || j < 0 || j >= p.songs.length) return;
     [p.songs[i], p.songs[j]] = [p.songs[j], p.songs[i]];
+  });
+}
+
+export async function setLiked(pathname: string, liked: boolean) {
+  if (!pathname.startsWith(SONGS_PREFIX)) throw new Error("Fichier invalide");
+  await mutateLibrary((lib) => {
+    const list = (lib.liked ?? []).filter((s) => s !== pathname);
+    // Le dernier aimé en premier
+    lib.liked = liked ? [pathname, ...list] : list;
   });
 }

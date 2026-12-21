@@ -149,3 +149,8 @@ input { font: inherit; color: inherit; }
 .speed-row input[type="range"] { flex: 1; width: auto; }
 .speed-row.reverb { color: var(--text); font-size: 13px; cursor: pointer; }
 .speed-row.reverb input { accent-color: var(--accent); }
+
+/* Sons aimés */
+.heart { font-size: 20px; line-height: 1; padding: 8px; }
+.heart.liked { color: var(--accent); }
+.now .meta { flex: 1; }

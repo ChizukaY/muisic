@@ -3,7 +3,7 @@ import { unstable_cache } from "next/cache";
 
 export type SongMeta = { title?: string; artist?: string; cover?: string };
 export type Playlist = { id: string; name: string; songs: string[] };
-export type Library = { songs: Record<string, SongMeta>; playlists: Playlist[] };
+export type Library = { songs: Record<string, SongMeta>; playlists: Playlist[]; liked?: string[] };
 
 export const LIBRARY_TAG = "library";
 
@@ -30,7 +30,11 @@ async function readVersion(latest: { url: string } | null): Promise<Library> {
   if (!res.ok) throw new Error(`Lecture de la bibliothèque impossible (${res.status})`);
   try {
     const data = (await res.json()) as Partial<Library>;
-    return { songs: data.songs ?? {}, playlists: data.playlists ?? [] };
+    const playlists = data.playlists ?? [];
+    // Première fois : reprend la playlist « Liked » créée à la main
+    const liked =
+      data.liked ?? playlists.find((p) => /^(liked|aim[ée]s?|likes?)$/i.test(p.name.trim()))?.songs.slice() ?? [];
+    return { songs: data.songs ?? {}, playlists, liked };
   } catch {
     return empty();
   }
