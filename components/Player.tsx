@@ -133,6 +133,7 @@ export default function Player({
   const [showSpeed, setShowSpeed] = useState(false);
   const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode } | null>(null);
   const [artFor, setArtFor] = useState<PlayerSong | null>(null);
+  const [fullView, setFullView] = useState(false);
   const [artQuery, setArtQuery] = useState("");
   const [artResults, setArtResults] = useState<ArtworkResult[] | null>(null);
 
@@ -379,6 +380,26 @@ export default function Player({
       pendingRef.current = next;
       if (Math.floor(l.listened) % 10 === 0) savePending(next);
     }
+  }
+
+  // Vue plein écran : Échap pour fermer, espace pour lecture/pause
+  useEffect(() => {
+    if (!fullView) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullView(false);
+      if (e.key === " " && !(e.target instanceof HTMLInputElement)) {
+        e.preventDefault();
+        const a = audioRef.current;
+        if (a) (a.paused ? a.play() : a.pause())?.catch?.(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullView]);
+
+  function toggleBrowserFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else document.documentElement.requestFullscreen?.().catch(() => {});
   }
 
   // Volume mémorisé entre les visites
@@ -1084,17 +1105,109 @@ export default function Player({
 
       {busy && <div className="toast">{busy}</div>}
 
+      {fullView && (
+        <div className="full">
+          {current?.cover && <div className="full-bg" style={{ backgroundImage: `url(${current.cover})` }} />}
+          <div className="full-top">
+            <button className="ghost" onClick={() => setFullView(false)} title="Réduire (Échap)">
+              ⌄
+            </button>
+            <span className="full-ctx">{playlist?.name ?? (view === "liked" ? "Aimés" : "Mewzic")}</span>
+            <button className="ghost" onClick={toggleBrowserFullscreen} title="Plein écran de l'appareil">
+              ⛶
+            </button>
+          </div>
+          <div className="full-cover">
+            <Cover song={current} size={420} />
+          </div>
+          <div className="full-info">
+            <div className="meta">
+              <span className="title">{current ? current.title : "Choisis un son"}</span>
+              {current?.artist && <span className="artist">{current.artist}</span>}
+            </div>
+            {current && (
+              <button
+                className={`ghost heart big ${likedSet.has(current.pathname) ? "liked" : ""}`}
+                onClick={() => toggleLike(current)}
+                title={likedSet.has(current.pathname) ? "Ne plus aimer" : "Aimer"}
+              >
+                {likedSet.has(current.pathname) ? "♥" : "♡"}
+              </button>
+            )}
+          </div>
+          <div className="seek full-seek">
+            <span>{formatTime(time)}</span>
+            <input
+              type="range"
+              min={0}
+              max={duration || 0}
+              step={0.1}
+              value={time}
+              onChange={(e) => {
+                const t = Number(e.target.value);
+                if (audioRef.current) audioRef.current.currentTime = t;
+                setTime(t);
+              }}
+            />
+            <span>{formatTime(duration)}</span>
+          </div>
+          <div className="controls full-controls">
+            <button className={`ghost ${shuffle ? "on" : ""}`} onClick={() => setShuffle((s) => !s)} title="Aléatoire">
+              ⤮
+            </button>
+            <button className="ghost" onClick={() => step(-1)} title="Précédent">
+              ⏮
+            </button>
+            <button className="play big" onClick={togglePlay} title={playing ? "Pause" : "Lecture"}>
+              {playing ? "❚❚" : "▶"}
+            </button>
+            <button className="ghost" onClick={() => step(1)} title="Suivant">
+              ⏭
+            </button>
+            <button className={`ghost ${repeat ? "on" : ""}`} onClick={() => setRepeat((r) => !r)} title="Répéter le son">
+              ↻
+            </button>
+          </div>
+          <div className="full-extra">
+            {speedPresets.map(([label, v]) => (
+              <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
+                {label}
+              </button>
+            ))}
+            <button className={reverb ? "chip on" : "chip"} onClick={() => setReverb((r) => !r)}>
+              Réverbe
+            </button>
+            <button
+              className="chip"
+              onClick={() => {
+                setShowQueue(true);
+              }}
+            >
+              ☰ File{upNext.length ? ` (${upNext.length})` : ""}
+            </button>
+          </div>
+        </div>
+      )}
+
       <footer className="player">
-        <div className="now">
+        <div className="now" onClick={() => current && setFullView(true)} title={current ? "Ouvrir en plein écran" : undefined}>
           <Cover song={current} size={48} />
           <div className="meta">
             <span className="title">{current ? current.title : "Choisis un son"}</span>
             {current?.artist && <span className="artist">{current.artist}</span>}
           </div>
           {current && (
+            <button className="ghost expand" onClick={(e) => { e.stopPropagation(); setFullView(true); }} title="Plein écran">
+              ⤢
+            </button>
+          )}
+          {current && (
             <button
               className={`ghost heart ${likedSet.has(current.pathname) ? "liked" : ""}`}
-              onClick={() => toggleLike(current)}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleLike(current);
+              }}
               title={likedSet.has(current.pathname) ? "Ne plus aimer" : "Aimer"}
             >
               {likedSet.has(current.pathname) ? "♥" : "♡"}
