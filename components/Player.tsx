@@ -17,6 +17,7 @@ import {
   setSongMeta,
 } from "@/app/actions";
 import type { Playlist } from "@/lib/library";
+import type { ArtworkResult } from "@/app/api/artwork/route";
 
 export type PlayerSong = {
   url: string;
@@ -104,6 +105,9 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [menuRaw, setMenuFor] = useState<PlayerSong | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [artFor, setArtFor] = useState<PlayerSong | null>(null);
+  const [artQuery, setArtQuery] = useState("");
+  const [artResults, setArtResults] = useState<ArtworkResult[] | null>(null);
 
   const byPath = useMemo(() => new Map(songs.map((s) => [s.pathname, s])), [songs]);
   const playlist = playlists.find((p) => p.id === view) ?? null;
@@ -294,6 +298,41 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
         (none ? `, ${none} son${none > 1 ? "s" : ""} sans pochette dans le fichier` : ""),
     );
     setTimeout(() => setBusy(null), 6000);
+  }
+
+  async function searchArtwork(q: string) {
+    setArtResults(null);
+    const res = await fetch(`/api/artwork?q=${encodeURIComponent(q)}`);
+    const data = (await res.json()) as { results?: ArtworkResult[] };
+    setArtResults(data.results ?? []);
+  }
+
+  function openArtSearch(song: PlayerSong) {
+    // Nettoie le titre (spedup, remix…) pour mieux trouver l'original
+    const q = `${song.title} ${song.artist ?? ""}`
+      .replace(/\(([^)]*)\)|\[([^\]]*)\]/g, " ")
+      .replace(/\b(spedup|sped up|slowed|ultraslowed|remix(ed)?|mixed|instrumental|breakcore|glitchcore)\b/gi, " ")
+      .replace(/[-_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    setMenuFor(null);
+    setArtFor(song);
+    setArtQuery(q);
+    searchArtwork(q);
+  }
+
+  async function pickArtwork(song: PlayerSong, art: ArtworkResult) {
+    setArtFor(null);
+    await run("Pochette en cours d'ajout…", async () => {
+      const res = await fetch("/api/cover-from-url", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pathname: song.pathname, imageUrl: art.image }),
+      });
+      const data = (await res.json()) as { cover?: string; error?: string };
+      if (!data.cover) throw new Error(data.error || "Échec");
+      await setSongMeta(song.pathname, { cover: data.cover, artist: song.artist ? undefined : art.artist });
+    });
   }
 
   async function onNewPlaylist(addSong?: PlayerSong) {
@@ -510,6 +549,9 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
             >
               🖼 Choisir une pochette (image)
             </button>
+            <button className="sheet-item" onClick={() => openArtSearch(menuFor)}>
+              🌐 Chercher une pochette en ligne
+            </button>
             <button className="sheet-item" onClick={() => extractCover(menuFor)}>
               🔎 Récupérer la pochette du fichier
             </button>
@@ -532,6 +574,44 @@ export default function Player({ songs, playlists }: { songs: PlayerSong[]; play
               ✕ Supprimer le son
             </button>
             <button className="sheet-item close" onClick={() => setMenuFor(null)}>
+              Fermer
+            </button>
+          </div>
+        </div>
+      )}
+
+      {artFor && (
+        <div className="sheet-backdrop" onClick={() => setArtFor(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <p className="sheet-label">Pochette pour « {artFor.title} »</p>
+            <form
+              className="art-search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchArtwork(artQuery);
+              }}
+            >
+              <input className="search" type="search" value={artQuery} onChange={(e) => setArtQuery(e.target.value)} />
+              <button className="primary" type="submit">
+                Chercher
+              </button>
+            </form>
+            {artResults === null ? (
+              <p className="sheet-hint">Recherche…</p>
+            ) : artResults.length === 0 ? (
+              <p className="sheet-hint">Rien trouvé. Essaie avec le nom de l'artiste ou un autre mot.</p>
+            ) : (
+              <div className="art-grid">
+                {artResults.map((a) => (
+                  <button key={a.image} className="art" onClick={() => pickArtwork(artFor, a)} title={`${a.title} – ${a.artist}`}>
+                    <img src={a.thumb} alt="" />
+                    <span>{a.title}</span>
+                    <span className="artist">{a.artist}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <button className="sheet-item close" onClick={() => setArtFor(null)}>
               Fermer
             </button>
           </div>

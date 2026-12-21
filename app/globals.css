@@ -118,3 +118,12 @@ input { font: inherit; color: inherit; }
 .now { display: flex; align-items: center; gap: 12px; text-align: left; }
 .now .meta .title { font-weight: 600; }
 .app { padding-bottom: 210px; }
+
+/* Recherche de pochettes */
+.art-search { display: flex; gap: 8px; align-items: center; }
+.art-search .search { margin: 0; }
+.art-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+.art { display: flex; flex-direction: column; gap: 4px; text-align: left; font-size: 12px; min-width: 0; }
+.art img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+.art span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art .artist { color: var(--muted); }
