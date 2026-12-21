@@ -73,7 +73,7 @@ async function uploadCover(base: string, data: Blob, type: string): Promise<stri
 function Cover({ song, size = 44 }: { song: PlayerSong | null; size?: number }) {
   const letter = song?.title.trim().charAt(0).toUpperCase() || "♪";
   if (song?.cover) {
-    return <img className="cover" src={song.cover} alt="" width={size} height={size} style={{ width: size, height: size }} />;
+    return <img className="cover" src={song.cover} alt="" loading="lazy" decoding="async" width={size} height={size} style={{ width: size, height: size }} />;
   }
   const hue = song ? [...song.pathname].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7) : 330;
   return (

@@ -1,9 +1,8 @@
 name: App Windows
 
+# Lancement manuel seulement (le compte GitHub ne peut pas lancer de compilation pour l'instant ;
+# l'app est compilée avec desktop/publish.sh)
 on:
-  push:
-    branches: [main]
-    paths: ["desktop/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
