@@ -74,6 +74,25 @@ async function uploadCover(base: string, data: Blob, type: string): Promise<stri
   return res.url;
 }
 
+// Fond flouté du plein écran : la pochette est réduite à quelques pixels dans un canvas,
+// puis agrandie par le navigateur. Bien plus léger qu'un filtre blur géant (important sur PC sans GPU).
+function BlurBg({ src }: { src: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const c = ref.current?.getContext("2d");
+      if (!c) return;
+      c.clearRect(0, 0, 12, 12);
+      c.drawImage(img, 0, 0, 12, 12);
+      ref.current!.classList.add("ready");
+    };
+    img.src = src;
+  }, [src]);
+  return <canvas ref={ref} className="full-bg" width={12} height={12} aria-hidden />;
+}
+
 function Cover({ song, size = 44 }: { song: PlayerSong | null; size?: number }) {
   const letter = song?.title.trim().charAt(0).toUpperCase() || "♪";
   if (song?.cover) {
@@ -387,23 +406,87 @@ export default function Player({
   }
 
   // Vue plein écran : Échap pour fermer, espace pour lecture/pause
+  const [deviceFs, setDeviceFs] = useState(false);
+  const sheetOpenRef = useRef(false);
+  sheetOpenRef.current = showSpeed || showQueue;
   useEffect(() => {
     if (!fullView) return;
+    const isSpace = (e: KeyboardEvent) =>
+      e.key === " " && !(e.target instanceof HTMLInputElement && e.target.type !== "range") && !(e.target instanceof HTMLTextAreaElement);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullView(false);
-      if (e.key === " " && !(e.target instanceof HTMLInputElement)) {
+      if (e.key === "Escape") {
+        if (sheetOpenRef.current) {
+          setShowSpeed(false);
+          setShowQueue(false);
+        } else if (!document.fullscreenElement) {
+          setFullView(false);
+        }
+      }
+      if (isSpace(e)) {
+        // empêche aussi le bouton qui a le focus de se déclencher (sinon lecture puis pause aussitôt)
         e.preventDefault();
+        if (e.repeat) return;
         const a = audioRef.current;
         if (a) (a.paused ? a.play() : a.pause())?.catch?.(() => {});
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isSpace(e)) e.preventDefault();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+    };
   }, [fullView]);
 
+  // L'état « plein écran de l'appareil » suit le navigateur (Échap, F11...)
+  useEffect(() => {
+    const sync = () => {
+      if (tauriWin() && document.documentElement.classList.contains("mw-fs") && !document.fullscreenElement) return;
+      document.documentElement.classList.toggle("mw-fs", !!document.fullscreenElement);
+      setDeviceFs(!!document.fullscreenElement);
+    };
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+
+  // En quittant la vue plein écran, on quitte aussi le plein écran de l'appareil
+  useEffect(() => {
+    if (!fullView && deviceFs) setDeviceFullscreen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullView]);
+
+  function tauriWin(): { setFullscreen(v: boolean): Promise<void> } | null {
+    const t = (window as unknown as { __TAURI__?: { window?: { getCurrentWindow(): { setFullscreen(v: boolean): Promise<void> } } } }).__TAURI__;
+    return t?.window?.getCurrentWindow() ?? null;
+  }
+
+  async function setDeviceFullscreen(on: boolean) {
+    const root = document.documentElement;
+    const w = tauriWin();
+    if (w) {
+      // App Windows : c'est la fenêtre entière qui passe en plein écran, et on cache la barre de titre
+      try {
+        await w.setFullscreen(on);
+        root.classList.toggle("mw-fs", on);
+        setDeviceFs(on);
+        return;
+      } catch {
+        // ancienne version de l'app sans cette permission : on tente le plein écran du navigateur
+      }
+    }
+    try {
+      if (on) await root.requestFullscreen?.();
+      else if (document.fullscreenElement) await document.exitFullscreen();
+    } catch {}
+    root.classList.toggle("mw-fs", on && !!document.fullscreenElement);
+    setDeviceFs(!!document.fullscreenElement);
+  }
+
   function toggleBrowserFullscreen() {
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else document.documentElement.requestFullscreen?.().catch(() => {});
+    setDeviceFullscreen(!deviceFs);
   }
 
   // Volume mémorisé entre les visites
@@ -1260,14 +1343,15 @@ export default function Player({
 
       {fullView && (
         <div className="full">
-          {current?.cover && <div className="full-bg" style={{ backgroundImage: `url(${current.cover})` }} />}
+          {current?.cover && <BlurBg src={current.cover} />}
+          <div className="full-shade" />
           <div className="full-top">
             <button className="ghost" onClick={() => setFullView(false)} title="Réduire (Échap)">
               ⌄
             </button>
             <span className="full-ctx">{playlist?.name ?? (view === "liked" ? "Aimés" : "Mewzic")}</span>
-            <button className="ghost" onClick={toggleBrowserFullscreen} title="Plein écran de l'appareil">
-              ⛶
+            <button className="ghost" onClick={toggleBrowserFullscreen} title={deviceFs ? "Quitter le plein écran" : "Plein écran de l'appareil"}>
+              {deviceFs ? "🗗" : "⛶"}
             </button>
           </div>
           <div className="full-cover">
@@ -1343,12 +1427,27 @@ export default function Player({
       )}
 
       <footer className="player">
+        {current && (
+          <div className="mini-progress" aria-hidden>
+            <span style={{ width: `${duration ? Math.min(100, (time / duration) * 100) : 0}%` }} />
+          </div>
+        )}
         <div className="now" onClick={() => current && setFullView(true)} title={current ? "Ouvrir en plein écran" : undefined}>
           <Cover song={current} size={48} />
           <div className="meta">
             <span className="title">{current ? current.title : "Choisis un son"}</span>
             {current?.artist && <span className="artist">{current.artist}</span>}
           </div>
+          {current && (
+            <button className="play mini-only" onClick={(e) => { e.stopPropagation(); togglePlay(); }} title={playing ? "Pause" : "Lecture"}>
+              {playing ? "❚❚" : "▶"}
+            </button>
+          )}
+          {current && (
+            <button className="ghost mini-only" onClick={(e) => { e.stopPropagation(); step(1); }} title="Suivant">
+              ⏭
+            </button>
+          )}
           {current && (
             <button className="ghost expand" onClick={(e) => { e.stopPropagation(); setFullView(true); }} title="Plein écran">
               ⤢
