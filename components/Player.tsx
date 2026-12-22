@@ -1058,7 +1058,7 @@ export default function Player({
           {topSongs.length === 0 ? (
             <p className="empty">Pas encore d'écoutes. Un son compte après 30 secondes de lecture.</p>
           ) : (
-            <ol className="songs top">
+            <ol className="songs ranking">
               {topSongs.map(({ song, plays, seconds }, i) => (
                 <li key={song.pathname}>
                   <button className="song" onClick={() => playSong(song, topSongs.map((x) => x.song))}>

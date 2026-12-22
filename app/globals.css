@@ -8,6 +8,9 @@
   --accent-2: #78b6e5;
 }
 * { box-sizing: border-box; }
+/* Aucune barre de défilement visible : on défile à la molette, au doigt ou au clavier */
+* { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 /* Dégradé bleu du logo en haut de page */
 body { background: linear-gradient(180deg, #1b4a78 0, #0f2740 220px, var(--bg) 520px) no-repeat, var(--bg); min-height: 100dvh; }
@@ -82,8 +85,7 @@ input { font: inherit; color: inherit; }
 .song { padding: 8px 4px; }
 
 /* Onglets playlists */
-.tabs { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 4px; scrollbar-width: none; }
-.tabs::-webkit-scrollbar { display: none; }
+.tabs { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 4px; }
 .chip { white-space: nowrap; padding: 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 14px; }
 .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .chip.add { color: var(--accent); border-style: dashed; }
@@ -173,7 +175,6 @@ input { font: inherit; color: inherit; }
 .stat-cards div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 2px; }
 .stat-cards strong { font-size: 20px; color: var(--accent); }
 .stat-cards span { color: var(--muted); font-size: 12px; }
-.songs.top { padding: 0; }
 .rank { width: 18px; text-align: right; color: var(--muted); font-weight: 700; flex-shrink: 0; }
 .reset-stats { margin: 18px auto 0; display: block; }
 
@@ -260,8 +261,7 @@ html.mw-fs .full, html.mw-fs .sheet-backdrop { top: 0 !important; }
   .full-cover .cover { --cs: max(150px, min(84vw, calc(100dvh - 380px))); }
   .full-info .title { font-size: 20px; }
   .full-controls { gap: 14px; }
-  .full-extra { flex-wrap: nowrap; overflow-x: auto; justify-content: safe center; scrollbar-width: none; padding-bottom: 2px; }
-  .full-extra::-webkit-scrollbar { display: none; }
+  .full-extra { flex-wrap: nowrap; overflow-x: auto; justify-content: safe center; padding-bottom: 2px; }
   .full-extra { gap: 6px; }
   .full-extra .chip { flex-shrink: 0; padding: 7px 11px; }
   .sheet { max-height: 85dvh; overflow-y: auto; }
