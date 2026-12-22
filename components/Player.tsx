@@ -53,6 +53,8 @@ function safeName(name: string): string {
 
 // Dernier son écouté, pour le retrouver au même endroit à la prochaine visite
 const RESUME_KEY = "muisic-resume";
+// « Application ID » du portail développeur Discord (public)
+const DISCORD_APP_ID = "1584921643686305916";
 type Resume = { pathname: string; time: number; duration: number; queue: string[] };
 
 type Extracted = { title?: string; artist?: string; picture?: { data: Uint8Array; format: string } };
@@ -763,6 +765,48 @@ export default function Player({
       if (d.seekTime != null) seekTo(d.seekTime);
     });
   }, [current, step, playlist, wakeGraph, seekTo]);
+
+  // App Windows : affiche le son en cours sur le profil Discord
+  const discordTitle = current?.title;
+  const discordArtist = current?.artist;
+  const discordCover = current?.cover;
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !DISCORD_APP_ID) return;
+    const invoke = (window as unknown as { __TAURI__?: { core?: { invoke(cmd: string, args: unknown): Promise<unknown> } } })
+      .__TAURI__?.core?.invoke;
+    if (!invoke) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const send = () => {
+      let track = null;
+      if (discordTitle && !audio.paused) {
+        // Slowed / spedup : la barre de Discord avance en temps réel, on convertit donc la position
+        const start = Math.round(Date.now() - (audio.currentTime / audio.playbackRate) * 1000);
+        track = {
+          appId: DISCORD_APP_ID,
+          title: discordTitle,
+          artist: discordArtist ?? null,
+          image: discordCover ?? `${window.location.origin}/logo-512.png?v=2`,
+          start,
+          end: Number.isFinite(audio.duration) ? Math.round(start + (audio.duration / audio.playbackRate) * 1000) : null,
+        };
+      }
+      // Les versions de l'app sans cette commande refusent l'appel : rien à faire
+      invoke("discord_presence", { track }).catch(() => {});
+    };
+    // Changer de son déclenche plusieurs événements d'affilée : on n'envoie que le dernier état
+    const update = () => {
+      clearTimeout(timer);
+      timer = setTimeout(send, 400);
+    };
+    const events = ["playing", "pause", "seeked", "ratechange", "durationchange"];
+    events.forEach((e) => audio.addEventListener(e, update));
+    update();
+    return () => {
+      clearTimeout(timer);
+      events.forEach((e) => audio.removeEventListener(e, update));
+    };
+  }, [discordTitle, discordArtist, discordCover]);
 
   async function onFiles(files: FileList | null) {
     if (!files?.length) return;

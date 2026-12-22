@@ -1,6 +1,7 @@
 // Pas de fenêtre de console sous Windows en version finale
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod discord;
 mod updater;
 
 use tauri::{
@@ -69,6 +70,12 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
+/// Appelée par la page à chaque changement de lecture ; sans son, efface le statut
+#[tauri::command]
+fn discord_presence(presence: tauri::State<discord::Presence>, track: Option<discord::Track>) {
+    presence.set(track);
+}
+
 fn main() {
     // Après une mise à jour, laisse l'ancienne version se fermer avant de démarrer
     if std::env::args().any(|a| a == "--after-update") {
@@ -79,6 +86,8 @@ fn main() {
     tauri::Builder::default()
         // Relancer Mewzic ramène simplement la fenêtre déjà ouverte
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .manage(discord::Presence::start())
+        .invoke_handler(tauri::generate_handler![discord_presence])
         .setup(|app| {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(SITE.parse().unwrap()))
                 .title("Mewzic")
