@@ -118,6 +118,22 @@ function Cover({ song, size = 44 }: { song: PlayerSong | null; size?: number }) 
   );
 }
 
+const MAX_VOLUME = 3;
+
+// Écrêtage doux : fidèle jusqu'à 70 % du niveau maximal, puis arrondi sans jamais dépasser 100 %.
+// La courbe couvre des niveaux de -CLIP_RANGE à +CLIP_RANGE, d'où la division dans le gain qui précède.
+const CLIP_RANGE = 8;
+function softClipCurve() {
+  const curve = new Float32Array(8193);
+  const knee = 0.7;
+  for (let i = 0; i < curve.length; i++) {
+    const x = ((2 * i) / (curve.length - 1) - 1) * CLIP_RANGE;
+    const a = Math.abs(x);
+    curve[i] = a <= knee ? x : Math.sign(x) * (knee + (1 - knee) * Math.tanh((a - knee) / (1 - knee)));
+  }
+  return curve;
+}
+
 export default function Player({
   songs,
   playlists,
@@ -153,7 +169,8 @@ export default function Player({
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [menuRaw, setMenuFor] = useState<PlayerSong | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [volume, setVolume] = useState(1);
+  const [volume, setVolume] = useState(1); // de 0 à MAX_VOLUME ; au-delà de 1, amplifié par Web Audio
+  const boosted = volume > 1;
   const [muted, setMuted] = useState(false);
   const [showVolume, setShowVolume] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -173,7 +190,7 @@ export default function Player({
   const newListen = useCallback((url: string | null) => {
     listen.current = { url, counted: false, listened: 0, lastT: 0, lastAt: Date.now() };
   }, []);
-  const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode; bass: BiquadFilterNode; master: GainNode } | null>(null);
+  const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode; dry: GainNode; bass: BiquadFilterNode; master: GainNode; clip: WaveShaperNode } | null>(null);
   // Relance le graphe Web Audio s'il a été suspendu (page rechargée, appel, écran verrouillé) : sans lui,
   // le son avance mais reste muet. À appeler directement dans le geste de l'utilisateur, iOS l'exige.
   const wakeGraph = useCallback(() => {
@@ -595,14 +612,14 @@ export default function Player({
   // Volume mémorisé entre les visites
   useEffect(() => {
     const v = Number(localStorage.getItem("muisic-volume"));
-    if (Number.isFinite(v) && v >= 0 && v <= 1 && localStorage.getItem("muisic-volume") !== null) setVolume(v);
+    if (Number.isFinite(v) && v >= 0 && v <= MAX_VOLUME && localStorage.getItem("muisic-volume") !== null) setVolume(v);
     setMuted(localStorage.getItem("muisic-muted") === "1");
   }, []);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (audio) {
-      audio.volume = volume;
+      audio.volume = Math.min(1, volume);
       audio.muted = muted;
     }
     localStorage.setItem("muisic-volume", String(volume));
@@ -625,7 +642,7 @@ export default function Player({
     localStorage.setItem("muisic-speed", String(speed));
   }, [speed, currentUrl]);
 
-  // Effets DJ (réverbe, bass boost) : le graphe Web Audio n'est créé qu'au premier effet activé
+  // Effets DJ (réverbe, bass boost, volume au-delà de 100 %) : le graphe Web Audio n'est créé qu'au premier effet activé
   useEffect(() => {
     setBassOn(localStorage.getItem("muisic-bass") === "1");
     const d = Number(localStorage.getItem("muisic-bass-db"));
@@ -638,7 +655,7 @@ export default function Player({
     localStorage.setItem("muisic-bass-db", String(bassDb));
     const audio = audioRef.current;
     if (!audio) return;
-    if ((reverb || bassOn) && !audioGraph.current) {
+    if ((reverb || bassOn || boosted) && !audioGraph.current) {
       // iOS coupe Web Audio en arrière-plan, sauf si la page se déclare comme lecteur (Safari 17.5+)
       const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
       if (session) session.type = "playback";
@@ -658,22 +675,28 @@ export default function Player({
       conv.buffer = ir;
       const wet = ctx.createGain();
       const dry = ctx.createGain();
-      dry.gain.value = 0.85;
       src.connect(bass);
       bass.connect(dry).connect(master);
       bass.connect(conv).connect(wet).connect(master);
-      master.connect(ctx.destination);
-      audioGraph.current = { ctx, wet, bass, master };
+      const clip = ctx.createWaveShaper();
+      clip.oversample = "2x";
+      master.connect(clip).connect(ctx.destination);
+      audioGraph.current = { ctx, wet, dry, bass, master, clip };
     }
     const g = audioGraph.current;
     if (g) {
       g.wet.gain.value = reverb ? 0.45 : 0;
+      // Marge pour les effets ; sans eux, 100 % reste exactement le niveau d'origine
+      g.dry.gain.value = reverb || bassOn ? 0.85 : 1;
       g.bass.gain.value = bassOn ? bassDb : 0;
       // On baisse un peu le volume général pour éviter la saturation quand les basses sont poussées
-      g.master.gain.value = bassOn ? Math.pow(10, -bassDb / 40) : 1;
+      const level = bassOn ? Math.pow(10, -bassDb / 40) : 1;
+      // Au-delà de 100 %, les pics sont arrondis au lieu d'être coupés net, ce qui grésillerait
+      g.master.gain.value = boosted ? (level * volume) / CLIP_RANGE : level;
+      if (boosted !== (g.clip.curve !== null)) g.clip.curve = boosted ? softClipCurve() : null;
       wakeGraph();
     }
-  }, [reverb, bassOn, bassDb, wakeGraph]);
+  }, [reverb, bassOn, bassDb, volume, boosted, wakeGraph]);
 
   // Boucle A-B : vérifiée souvent pendant la lecture pour un retour précis au point A
   useEffect(() => {
@@ -727,7 +750,7 @@ export default function Player({
     setLoopB(null);
   }
   const looping = loopA != null && loopB != null;
-  const djActive = speed !== 1 || reverb || bassOn || looping;
+  const djActive = speed !== 1 || reverb || bassOn || looping || boosted;
 
   const speedPresets: [string, number][] = [
     ["Slowed", 0.85],
@@ -736,6 +759,11 @@ export default function Player({
   ];
   const speedLabel = speed === 1 ? "1×" : `${speed.toFixed(2).replace(/0$/, "")}×`;
 
+  function changeVolume(v: number) {
+    setVolume(Math.min(MAX_VOLUME, Math.max(0, Math.round(v * 100) / 100)));
+    setMuted(false);
+  }
+  const shownVolume = muted ? 0 : volume;
   const volumeIcon = muted || volume === 0 ? "🔇" : volume < 0.5 ? "🔉" : "🔊";
 
   // Contrôles sur l'écran de verrouillage du téléphone
@@ -1194,6 +1222,32 @@ export default function Player({
               </button>
             </div>
 
+            <p className="sheet-label">Volume · {Math.round(shownVolume * 100)} %</p>
+            <div className="sheet-chips">
+              {[1, 1.5, 2, 3].map((v) => (
+                <button key={v} className={shownVolume === v ? "chip on" : "chip"} onClick={() => changeVolume(v)}>
+                  {v * 100} %
+                </button>
+              ))}
+            </div>
+            <div className="speed-row dj-row">
+              <button className="ghost small" onClick={() => changeVolume(shownVolume - 0.1)} aria-label="Baisser le volume">
+                −
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={MAX_VOLUME}
+                step={0.01}
+                value={shownVolume}
+                onChange={(e) => changeVolume(Number(e.target.value))}
+                aria-label="Volume DJ"
+              />
+              <button className="ghost small" onClick={() => changeVolume(shownVolume + 0.1)} aria-label="Monter le volume">
+                +
+              </button>
+            </div>
+
             <p className="sheet-label">Bass boost{bassOn ? ` · +${bassDb} dB` : ""}</p>
             <div className="speed-row dj-row">
               <button className={bassOn ? "chip on" : "chip"} onClick={() => setBassOn((b) => !b)}>
@@ -1629,7 +1683,7 @@ export default function Player({
               setShowSpeed(true);
               setShowVolume(false);
             }}
-            title="Mode DJ (vitesse, bass boost, boucle)"
+            title="Mode DJ (vitesse, volume, bass boost, boucle)"
           >
             🎧{speed !== 1 ? ` ${speedLabel}` : ""}
           </button>
@@ -1654,14 +1708,11 @@ export default function Player({
                   min={0}
                   max={1}
                   step={0.01}
-                  value={muted ? 0 : volume}
-                  onChange={(e) => {
-                    setVolume(Number(e.target.value));
-                    setMuted(false);
-                  }}
+                  value={Math.min(1, shownVolume)}
+                  onChange={(e) => changeVolume(Number(e.target.value))}
                   aria-label="Volume"
                 />
-                <span>{Math.round((muted ? 0 : volume) * 100)}%</span>
+                <span>{Math.round(shownVolume * 100)}%</span>
               </div>
             )}
           </div>
