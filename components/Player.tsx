@@ -708,7 +708,7 @@ export default function Player({
           album: playlist?.name ?? "Mewzic",
           artwork: current.cover
             ? [{ src: current.cover, sizes: "512x512" }]
-            : [{ src: "/logo-512.png", sizes: "512x512", type: "image/png" }],
+            : [{ src: "/logo-512.png?v=2", sizes: "512x512", type: "image/png" }],
         })
       : null;
     ms.setActionHandler("play", () => {
@@ -904,7 +904,7 @@ export default function Player({
     <div className="app">
       <header className="top">
         <h1>
-          <img className="logo" src="/logo-192.png" alt="" />
+          <img className="logo" src="/logo-192.png?v=2" alt="" />
           Mewzic
         </h1>
         <div className="top-actions">
