@@ -33,6 +33,11 @@ export type PlayerSong = {
   uploadedAt: string;
 };
 
+// Pas de "audio/*" : sur iPhone, Safari le remplace par le type vidéo et grise les MP3
+// dans l'app Fichiers (https://bugs.webkit.org/show_bug.cgi?id=242110). Il faut des types précis.
+const AUDIO_ACCEPT =
+  ".mp3,.m4a,.aac,.wav,.flac,.aif,.aiff,audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/flac,audio/aiff,audio/ogg";
+
 type Upload = { name: string; progress: number; error?: string };
 
 function formatTime(s: number): string {
@@ -954,7 +959,7 @@ export default function Player({
             <button className="ghost" title="Se déconnecter">⎋</button>
           </form>
         </div>
-        <input ref={fileRef} type="file" accept="audio/*" multiple hidden onChange={(e) => onFiles(e.target.files)} />
+        <input ref={fileRef} type="file" accept={AUDIO_ACCEPT} multiple hidden onChange={(e) => onFiles(e.target.files)} />
         <input ref={coverRef} type="file" accept="image/*" hidden onChange={(e) => onCoverFile(e.target.files)} />
       </header>
 
