@@ -257,7 +257,7 @@ html.mw-fs .full, html.mw-fs .sheet-backdrop { top: 0 !important; }
   .now .heart { padding: 6px; }
   .mini-progress { display: block; position: absolute; top: 0; left: 0; right: 0; height: 2px; max-width: none !important; background: var(--line); }
 
-  .full { gap: 12px; justify-content: space-between; padding-left: 18px; padding-right: 18px; min-height: 100%; }
+  .full { gap: 12px; justify-content: space-between; padding-left: 18px; padding-right: 18px; }
   .full-cover .cover { --cs: max(150px, min(84vw, calc(100dvh - 380px))); }
   .full-info .title { font-size: 20px; }
   .full-controls { gap: 14px; }
