@@ -161,6 +161,18 @@ export default function Player({
   const [showSpeed, setShowSpeed] = useState(false);
   const resumeAt = useRef<number | null>(null); // position à restaurer dès que le son est chargé
   const lastResumeSave = useRef(0);
+  // Écoute en cours. lastT/lastAt : position du son et heure de la dernière mesure
+  const listen = useRef<{ url: string | null; counted: boolean; listened: number; lastT: number; lastAt: number }>({
+    url: null,
+    counted: false,
+    listened: 0,
+    lastT: 0,
+    lastAt: 0,
+  });
+  // À appeler chaque fois qu'un son repart du début, même si c'est le même : c'est une nouvelle écoute
+  const newListen = useCallback((url: string | null) => {
+    listen.current = { url, counted: false, listened: 0, lastT: 0, lastAt: Date.now() };
+  }, []);
   const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode; bass: BiquadFilterNode; master: GainNode } | null>(null);
   // Relance le graphe Web Audio s'il a été suspendu (page rechargée, appel, écran verrouillé) : sans lui,
   // le son avance mais reste muet. À appeler directement dans le geste de l'utilisateur, iOS l'exige.
@@ -285,12 +297,13 @@ export default function Player({
     if (list) setQueue(list);
     resumeAt.current = null;
     wakeGraph();
+    newListen(song.url);
     setCurrentUrl(song.url);
     audio.src = song.url;
     audio.preservesPitch = false;
     audio.playbackRate = Number(localStorage.getItem("muisic-speed")) || 1;
     audio.play().catch(() => setPlaying(false));
-  }, [wakeGraph]);
+  }, [wakeGraph, newListen]);
 
   const step = useCallback(
     (dir: 1 | -1) => {
@@ -391,7 +404,10 @@ export default function Player({
     try {
       setUpNext(JSON.parse(localStorage.getItem("muisic-upnext") ?? "[]"));
       const p = JSON.parse(localStorage.getItem("muisic-pending-stats") ?? "null");
-      if (p) setPending(p);
+      if (p) {
+        pendingRef.current = p;
+        setPending(p);
+      }
     } catch {}
   }, []);
   useEffect(() => {
@@ -399,17 +415,14 @@ export default function Player({
   }, [upNext]);
 
   // Stats d'écoute : comptées sur l'appareil puis envoyées par paquets
-  const listen = useRef<{ url: string | null; counted: boolean; listened: number; lastT: number }>({
-    url: null,
-    counted: false,
-    listened: 0,
-    lastT: 0,
-  });
+  // pendingRef fait foi : l'état React ne sert qu'à l'affichage et a jusqu'à 10 s de retard
   const pendingRef = useRef(pending);
-  pendingRef.current = pending;
+  const lastPendingSave = useRef(0);
   const flushing = useRef(false);
 
   const savePending = useCallback((p: PendingStats) => {
+    pendingRef.current = p;
+    lastPendingSave.current = Date.now();
     setPending(p);
     localStorage.setItem("muisic-pending-stats", JSON.stringify(p));
   }, []);
@@ -426,7 +439,15 @@ export default function Player({
       try {
         await recordStats(p);
         localStorage.setItem("muisic-stats-flushed", String(Date.now()));
-        savePending({ plays: {}, seconds: {}, history: [] });
+        // Garde ce qui a été écouté pendant l'envoi
+        const now = pendingRef.current;
+        const minus = (a: Record<string, number>, b: Record<string, number>) =>
+          Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v - (b[k] ?? 0)]).filter(([, v]) => (v as number) > 0));
+        savePending({
+          plays: minus(now.plays, p.plays),
+          seconds: minus(now.seconds, p.seconds),
+          history: now.history.filter((h) => !p.history.some((s) => s.p === h.p && s.t === h.t)),
+        });
         router.refresh();
       } catch {
         // on réessaiera plus tard
@@ -453,12 +474,17 @@ export default function Player({
     if (!song) return;
     if (l.url !== song.url) {
       // Nouveau son : on enregistre le temps écouté du précédent
-      listen.current = { url: song.url, counted: false, listened: 0, lastT: t };
+      listen.current = { url: song.url, counted: false, listened: 0, lastT: t, lastAt: Date.now() };
       return;
     }
     const delta = t - l.lastT;
+    const elapsed = (Date.now() - l.lastAt) / 1000;
     l.lastT = t;
-    if (delta <= 0 || delta > 2) return;
+    l.lastAt = Date.now();
+    // Un saut dans le son n'est pas de l'écoute. Écran verrouillé, les mesures peuvent s'espacer :
+    // on compare donc au temps réellement passé.
+    const rate = audioRef.current?.playbackRate || 1;
+    if (delta <= 0 || delta > Math.max(2, elapsed * rate + 1)) return;
     l.listened += delta;
     const p = pendingRef.current;
     const sec = { ...p.seconds, [song.pathname]: (p.seconds[song.pathname] ?? 0) + delta };
@@ -471,15 +497,16 @@ export default function Player({
         history: [{ p: song.pathname, t: Date.now() }, ...p.history].slice(0, 100),
       };
       savePending(next);
-      pendingRef.current = next;
       flushStats();
     } else {
       // Sauvegarde légère du temps d'écoute toutes les ~10 s
       const next = { ...p, seconds: sec };
       pendingRef.current = next;
-      if (Math.floor(l.listened) % 10 === 0) savePending(next);
+      if (Date.now() - lastPendingSave.current > 10_000) savePending(next);
     }
   }
+  const trackTimeRef = useRef(trackTime);
+  trackTimeRef.current = trackTime;
 
   // Vue plein écran : Échap pour fermer, espace pour lecture/pause
   const [deviceFs, setDeviceFs] = useState(false);
@@ -658,7 +685,16 @@ export default function Player({
     if (loopA == null || loopB == null) return;
     const id = setInterval(() => {
       const a = audioRef.current;
-      if (a && !a.paused && (a.currentTime >= loopB || a.currentTime < loopA - 0.25)) a.currentTime = loopA;
+      if (!a || a.paused || (a.currentTime < loopB && a.currentTime >= loopA - 0.25)) return;
+      trackTimeRef.current(a.currentTime, a.duration);
+      a.currentTime = loopA;
+      const l = listen.current;
+      l.lastT = loopA;
+      // Passage en boucle : une écoute de plus à chaque durée complète du son
+      if (l.listened >= a.duration) {
+        l.counted = false;
+        l.listened = 0;
+      }
     }, 25);
     return () => clearInterval(id);
   }, [loopA, loopB]);
@@ -1638,6 +1674,7 @@ export default function Player({
             setPlaying(true);
             wakeGraph();
             listen.current.lastT = e.currentTarget.currentTime;
+            listen.current.lastAt = Date.now();
           }}
           onPause={() => {
             setPlaying(false);
@@ -1658,8 +1695,10 @@ export default function Player({
             // Son arrêté tout à la fin : on le reprend au début
             audio.currentTime = t < audio.duration - 2 ? t : 0;
           }}
-          onEnded={() => {
+          onEnded={(e) => {
+            trackTime(e.currentTarget.duration, e.currentTarget.duration);
             if (repeat && audioRef.current) {
+              newListen(currentUrl);
               audioRef.current.currentTime = 0;
               audioRef.current.play();
             } else step(1);
