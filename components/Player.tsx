@@ -46,6 +46,10 @@ function safeName(name: string): string {
   return name.normalize("NFC").replace(/[\\/#?%]/g, "_");
 }
 
+// Dernier son écouté, pour le retrouver au même endroit à la prochaine visite
+const RESUME_KEY = "muisic-resume";
+type Resume = { pathname: string; time: number; duration: number; queue: string[] };
+
 type Extracted = { title?: string; artist?: string; picture?: { data: Uint8Array; format: string } };
 
 // Lit les tags du fichier audio (titre, artiste, pochette intégrée)
@@ -150,7 +154,15 @@ export default function Player({
   const [speed, setSpeed] = useState(1);
   const [reverb, setReverb] = useState(false);
   const [showSpeed, setShowSpeed] = useState(false);
+  const resumeAt = useRef<number | null>(null); // position à restaurer dès que le son est chargé
+  const lastResumeSave = useRef(0);
   const audioGraph = useRef<{ ctx: AudioContext; wet: GainNode; bass: BiquadFilterNode; master: GainNode } | null>(null);
+  // Relance le graphe Web Audio s'il a été suspendu (page rechargée, appel, écran verrouillé) : sans lui,
+  // le son avance mais reste muet. À appeler directement dans le geste de l'utilisateur, iOS l'exige.
+  const wakeGraph = useCallback(() => {
+    const ctx = audioGraph.current?.ctx;
+    if (ctx && ctx.state !== "running") ctx.resume().catch(() => {});
+  }, []);
   const [bassOn, setBassOn] = useState(false);
   const [bassDb, setBassDb] = useState(9);
   const [loopA, setLoopA] = useState<number | null>(null);
@@ -266,12 +278,14 @@ export default function Player({
     const audio = audioRef.current;
     if (!audio) return;
     if (list) setQueue(list);
+    resumeAt.current = null;
+    wakeGraph();
     setCurrentUrl(song.url);
     audio.src = song.url;
     audio.preservesPitch = false;
     audio.playbackRate = Number(localStorage.getItem("muisic-speed")) || 1;
     audio.play().catch(() => setPlaying(false));
-  }, []);
+  }, [wakeGraph]);
 
   const step = useCallback(
     (dir: 1 | -1) => {
@@ -306,9 +320,66 @@ export default function Player({
       if (viewSongs[0]) playSong(viewSongs[0], viewSongs);
       return;
     }
-    if (audio.paused) audio.play().catch(() => {});
-    else audio.pause();
-  }, [currentUrl, viewSongs, playSong]);
+    if (audio.paused) {
+      wakeGraph();
+      audio.play().catch(() => {});
+    } else audio.pause();
+  }, [currentUrl, viewSongs, playSong, wakeGraph]);
+
+  const seekTo = useCallback((t: number) => {
+    // Son restauré mais pas encore chargé : on change la position à restaurer
+    if (resumeAt.current != null) resumeAt.current = t;
+    else if (audioRef.current) audioRef.current.currentTime = t;
+  }, []);
+
+  // Reprise : la position est notée pendant l'écoute, puis restaurée (en pause) à l'ouverture
+  const saveResume = useCallback(() => {
+    const audio = audioRef.current;
+    // Tant que la position restaurée n'est pas appliquée, currentTime vaut 0 : ne pas l'écraser
+    if (!audio || !current || resumeAt.current != null) return;
+    const data: Resume = {
+      pathname: current.pathname,
+      time: audio.currentTime,
+      duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+      queue: queue.map((s) => s.pathname),
+    };
+    lastResumeSave.current = Date.now();
+    try {
+      localStorage.setItem(RESUME_KEY, JSON.stringify(data));
+    } catch {}
+  }, [current, queue]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || audio.src) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(RESUME_KEY) ?? "null") as Resume | null;
+      const song = saved && byPath.get(saved.pathname);
+      if (!song) return;
+      const t = saved.time > 0 ? saved.time : 0;
+      resumeAt.current = t;
+      setQueue((saved.queue ?? []).map((p) => byPath.get(p)).filter((s): s is PlayerSong => !!s));
+      setCurrentUrl(song.url);
+      setTime(t);
+      setDuration(saved.duration || 0);
+      audio.src = song.url;
+    } catch {}
+    // Une seule fois, à l'ouverture
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") saveResume();
+      else if (audioRef.current && !audioRef.current.paused) wakeGraph();
+    };
+    window.addEventListener("pagehide", saveResume);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", saveResume);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [saveResume, wakeGraph]);
 
   // File d'attente gardée entre les visites
   useEffect(() => {
@@ -536,6 +607,9 @@ export default function Player({
     const audio = audioRef.current;
     if (!audio) return;
     if ((reverb || bassOn) && !audioGraph.current) {
+      // iOS coupe Web Audio en arrière-plan, sauf si la page se déclare comme lecteur (Safari 17.5+)
+      const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+      if (session) session.type = "playback";
       const ctx = new AudioContext();
       const src = ctx.createMediaElementSource(audio);
       const len = Math.floor(ctx.sampleRate * 2.8);
@@ -565,9 +639,9 @@ export default function Player({
       g.bass.gain.value = bassOn ? bassDb : 0;
       // On baisse un peu le volume général pour éviter la saturation quand les basses sont poussées
       g.master.gain.value = bassOn ? Math.pow(10, -bassDb / 40) : 1;
-      if (g.ctx.state === "suspended") g.ctx.resume().catch(() => {});
+      wakeGraph();
     }
-  }, [reverb, bassOn, bassDb]);
+  }, [reverb, bassOn, bassDb, wakeGraph]);
 
   // Boucle A-B : vérifiée souvent pendant la lecture pour un retour précis au point A
   useEffect(() => {
@@ -637,14 +711,17 @@ export default function Player({
             : [{ src: "/logo-512.png", sizes: "512x512", type: "image/png" }],
         })
       : null;
-    ms.setActionHandler("play", () => audioRef.current?.play());
+    ms.setActionHandler("play", () => {
+      wakeGraph();
+      audioRef.current?.play().catch(() => {});
+    });
     ms.setActionHandler("pause", () => audioRef.current?.pause());
     ms.setActionHandler("previoustrack", () => step(-1));
     ms.setActionHandler("nexttrack", () => step(1));
     ms.setActionHandler("seekto", (d) => {
-      if (audioRef.current && d.seekTime != null) audioRef.current.currentTime = d.seekTime;
+      if (d.seekTime != null) seekTo(d.seekTime);
     });
-  }, [current, step, playlist]);
+  }, [current, step, playlist, wakeGraph, seekTo]);
 
   async function onFiles(files: FileList | null) {
     if (!files?.length) return;
@@ -1382,7 +1459,7 @@ export default function Player({
               value={time}
               onChange={(e) => {
                 const t = Number(e.target.value);
-                if (audioRef.current) audioRef.current.currentTime = t;
+                seekTo(t);
                 setTime(t);
               }}
             />
@@ -1476,7 +1553,7 @@ export default function Player({
             value={time}
             onChange={(e) => {
               const t = Number(e.target.value);
-              if (audioRef.current) audioRef.current.currentTime = t;
+              seekTo(t);
               setTime(t);
             }}
           />
@@ -1554,14 +1631,28 @@ export default function Player({
           preload="metadata"
           onPlay={(e) => {
             setPlaying(true);
+            wakeGraph();
             listen.current.lastT = e.currentTarget.currentTime;
           }}
-          onPause={() => setPlaying(false)}
+          onPause={() => {
+            setPlaying(false);
+            saveResume();
+          }}
           onTimeUpdate={(e) => {
+            if (resumeAt.current != null) return;
+            if (Date.now() - lastResumeSave.current > 3000) saveResume();
             setTime(e.currentTarget.currentTime);
             trackTime(e.currentTarget.currentTime, e.currentTarget.duration);
           }}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          onLoadedMetadata={(e) => {
+            const audio = e.currentTarget;
+            setDuration(audio.duration);
+            const t = resumeAt.current;
+            if (t == null) return;
+            resumeAt.current = null;
+            // Son arrêté tout à la fin : on le reprend au début
+            audio.currentTime = t < audio.duration - 2 ? t : 0;
+          }}
           onEnded={() => {
             if (repeat && audioRef.current) {
               audioRef.current.currentTime = 0;
