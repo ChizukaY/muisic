@@ -810,11 +810,14 @@ export default function Player({
       if (discordTitle && !audio.paused) {
         // Slowed / spedup : la barre de Discord avance en temps réel, on convertit donc la position
         const start = Math.round(Date.now() - (audio.currentTime / audio.playbackRate) * 1000);
+        // Discord refuse tout le statut si l'adresse de l'image dépasse 256 caractères (titres longs ou accentués)
+        const logo = `${window.location.origin}/logo-512.png?v=2`;
+        const cover = discordCover ? new URL(discordCover, window.location.origin).href : logo;
         track = {
           appId: DISCORD_APP_ID,
           title: discordTitle,
           artist: discordArtist ?? null,
-          image: discordCover ?? `${window.location.origin}/logo-512.png?v=2`,
+          image: cover.length <= 256 ? cover : logo,
           start,
           end: Number.isFinite(audio.duration) ? Math.round(start + (audio.duration / audio.playbackRate) * 1000) : null,
         };
