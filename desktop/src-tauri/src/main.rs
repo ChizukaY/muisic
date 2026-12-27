@@ -14,9 +14,12 @@ const SITE: &str = "https://muisic-kohl.vercel.app";
 
 // Arguments passés à WebView2 pour limiter la mémoire :
 // pas de processus GPU, un seul processus de rendu, pas de services en arrière-plan inutiles.
+// Et pour la télécommande du téléphone : la musique peut démarrer sans clic préalable sur le PC,
+// et la page reste réactive quand la fenêtre est cachée.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,AutofillServerCommunication,MediaRouter,OptimizationHints,SpareRendererForSitePerProcess \
 --disable-gpu --disable-gpu-compositing --renderer-process-limit=1 --disable-background-networking \
 --disable-component-update --disable-extensions --disable-sync --no-default-browser-check \
+--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding \
 --js-flags=--max-old-space-size=96";
 
 /// Demande à WebView2 de libérer le plus de mémoire possible quand la fenêtre est cachée.
