@@ -7,6 +7,7 @@ import { updateTag } from "next/cache";
 import { AUTH_COOKIE, isLoggedIn, tokenForPassword } from "@/lib/auth";
 import { SONGS_PREFIX, SONGS_TAG } from "@/lib/songs";
 import { LIBRARY_TAG, updateLibrary, type Library, type SongMeta } from "@/lib/library";
+import { deriveRemoteKey, type RemoteKey } from "@/lib/remote-key";
 
 export async function login(_prev: string | null, formData: FormData): Promise<string | null> {
   const password = String(formData.get("password") ?? "");
@@ -147,6 +148,12 @@ export async function setLiked(pathname: string, liked: boolean) {
     // Le dernier aimé en premier
     lib.liked = liked ? [pathname, ...list] : list;
   });
+}
+
+// Salon et clé de la télécommande, réservés aux appareils connectés au site
+export async function getRemoteKey(): Promise<RemoteKey> {
+  await requireLogin();
+  return deriveRemoteKey();
 }
 
 export type PendingStats = {

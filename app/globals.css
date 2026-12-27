@@ -268,3 +268,15 @@ html.mw-fs .full, html.mw-fs .sheet-backdrop { top: 0 !important; }
 }
 
 .play { flex-shrink: 0; }
+
+/* Télécommande : piloter la musique d'un autre appareil */
+.remote-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--panel); font-size: 13px; }
+.remote-bar.on { background: var(--accent); color: #fff; }
+.remote-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.remote-bar:not(.on) span { white-space: nowrap; }
+.remote-bar button { flex-shrink: 0; padding: 5px 12px; border-radius: 999px; background: rgba(255, 255, 255, .16); font-weight: 600; }
+.app:has(.remote-bar) { padding-bottom: 250px; }
+.device { padding: 12px 0; }
+.device-icon { width: 32px; font-size: 22px; text-align: center; }
+.device-on { color: var(--accent); font-weight: 700; padding-right: 6px; }
+@media (max-width: 640px) { .app:has(.remote-bar) { padding-bottom: 155px; } }

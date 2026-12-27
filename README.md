@@ -8,6 +8,7 @@ Ton site perso pour uploader tes sons et les écouter sur ton téléphone.
 - Pochettes : récupérées automatiquement dans le fichier à l'upload, ou choisies à la main
 - Titre et artiste lus dans les tags du fichier, modifiables
 - Contrôles sur l'écran de verrouillage du téléphone
+- Télécommande : piloter depuis le téléphone la musique qui joue sur le PC (bouton 🖥), via des relais MQTT publics, messages chiffrés de bout en bout
 - Protégé par un mot de passe
 - Installable sur l'écran d'accueil (« Ajouter à l'écran d'accueil »)
 

@@ -19,6 +19,7 @@ import {
   setLiked,
   setSongMeta,
 } from "@/app/actions";
+import { useRemote, type Command, type PlayerState, type Settings } from "@/components/useRemote";
 import type { HistoryEntry, Playlist, SongStats } from "@/lib/library";
 import type { PendingStats } from "@/app/actions";
 import type { ArtworkResult } from "@/app/api/artwork/route";
@@ -174,6 +175,8 @@ export default function Player({
   const [volume, setVolume] = useState(1); // de 0 à MAX_VOLUME ; au-delà de 1, amplifié par Web Audio
   const boosted = volume > 1;
   const [muted, setMuted] = useState(false);
+  const [blocked, setBlocked] = useState(false); // le navigateur attend un clic avant d'autoriser le son
+  const [showDevices, setShowDevices] = useState(false);
   const [showVolume, setShowVolume] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [reverb, setReverb] = useState(false);
@@ -310,6 +313,12 @@ export default function Player({
     }
   }
 
+  // Lancement refusé par le navigateur : signalé au téléphone qui pilote, pour qu'il dise quoi faire
+  const onPlayRefused = useCallback((e: unknown) => {
+    setPlaying(false);
+    if ((e as Error)?.name === "NotAllowedError") setBlocked(true);
+  }, []);
+
   const playSong = useCallback((song: PlayerSong, list?: PlayerSong[]) => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -321,8 +330,8 @@ export default function Player({
     audio.src = song.url;
     audio.preservesPitch = false;
     audio.playbackRate = Number(localStorage.getItem("muisic-speed")) || 1;
-    audio.play().catch(() => setPlaying(false));
-  }, [wakeGraph, newListen]);
+    audio.play().catch(onPlayRefused);
+  }, [wakeGraph, newListen, onPlayRefused]);
 
   const step = useCallback(
     (dir: 1 | -1) => {
@@ -359,9 +368,9 @@ export default function Player({
     }
     if (audio.paused) {
       wakeGraph();
-      audio.play().catch(() => {});
+      audio.play().catch(onPlayRefused);
     } else audio.pause();
-  }, [currentUrl, viewSongs, playSong, wakeGraph]);
+  }, [currentUrl, viewSongs, playSong, wakeGraph, onPlayRefused]);
 
   const seekTo = useCallback((t: number) => {
     // Son restauré mais pas encore chargé : on change la position à restaurer
@@ -530,7 +539,8 @@ export default function Player({
   // Vue plein écran : Échap pour fermer, espace pour lecture/pause
   const [deviceFs, setDeviceFs] = useState(false);
   const sheetOpenRef = useRef(false);
-  sheetOpenRef.current = showSpeed || showQueue;
+  sheetOpenRef.current = showSpeed || showQueue || showDevices;
+  const togglePlayRef = useRef(togglePlay); // pilote l'autre appareil quand la télécommande est active
   useEffect(() => {
     if (!fullView) return;
     const isSpace = (e: KeyboardEvent) =>
@@ -540,6 +550,7 @@ export default function Player({
         if (sheetOpenRef.current) {
           setShowSpeed(false);
           setShowQueue(false);
+          setShowDevices(false);
         } else if (!document.fullscreenElement) {
           setFullView(false);
         }
@@ -548,8 +559,7 @@ export default function Player({
         // empêche aussi le bouton qui a le focus de se déclencher (sinon lecture puis pause aussitôt)
         e.preventDefault();
         if (e.repeat) return;
-        const a = audioRef.current;
-        if (a) (a.paused ? a.play() : a.pause())?.catch?.(() => {});
+        togglePlayRef.current();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -751,22 +761,179 @@ export default function Player({
     setLoopA(null);
     setLoopB(null);
   }
-  const looping = loopA != null && loopB != null;
-  const djActive = speed !== 1 || reverb || bassOn || looping || boosted;
+
+  // Télécommande : cet appareil peut être piloté par un autre, ou en piloter un
+  const pendingSong = useRef<{ pathname: string; list?: string[] } | null>(null);
+  const playPath = useCallback(
+    (pathname: string, list?: string[]) => {
+      const song = byPath.get(pathname);
+      if (!song) return false;
+      playSong(song, list?.map((x) => byPath.get(x)).filter((x): x is PlayerSong => !!x));
+      return true;
+    },
+    [byPath, playSong],
+  );
+  // Son ajouté depuis l'autre appareil : il est lu dès que la bibliothèque est à jour ici
+  useEffect(() => {
+    const p = pendingSong.current;
+    if (p && playPath(p.pathname, p.list)) pendingSong.current = null;
+  }, [playPath]);
+
+  function applySettings(v: Partial<Settings>) {
+    if (v.shuffle !== undefined) setShuffle(v.shuffle);
+    if (v.repeat !== undefined) setRepeat(v.repeat);
+    if (v.volume !== undefined) setVolume(Math.min(MAX_VOLUME, Math.max(0, v.volume)));
+    if (v.muted !== undefined) setMuted(v.muted);
+    if (v.speed !== undefined) setSpeed(Math.min(1.5, Math.max(0.5, v.speed)));
+    if (v.reverb !== undefined) setReverb(v.reverb);
+    if (v.bassOn !== undefined) setBassOn(v.bassOn);
+    if (v.bassDb !== undefined) setBassDb(Math.min(18, Math.max(3, v.bassDb)));
+    if (v.upNext !== undefined) setUpNext(v.upNext);
+  }
+
+  function execute(c: Command) {
+    const paused = audioRef.current?.paused ?? true;
+    if (c.do !== "set") pendingSong.current = null;
+    if (c.do === "song") {
+      if (playPath(c.pathname, c.list)) return;
+      pendingSong.current = c;
+      router.refresh();
+    } else if (c.do === "play") {
+      if (paused) togglePlay();
+    } else if (c.do === "pause") {
+      if (!paused) togglePlay();
+    } else if (c.do === "step") step(c.dir);
+    else if (c.do === "seek") {
+      seekTo(c.t);
+      setTime(c.t);
+    } else if (c.do === "loopStart") setLoopStart();
+    else if (c.do === "loopEnd") setLoopEnd();
+    else if (c.do === "loopClear") clearLoop();
+    else if (c.do === "loopQuick") quickLoop(c.sec);
+    else if (c.do === "set") applySettings(c.settings);
+  }
+
+  const local: PlayerState = {
+    song: current && { pathname: current.pathname, title: current.title, artist: current.artist },
+    playing,
+    time,
+    duration,
+    shuffle,
+    repeat,
+    volume,
+    muted,
+    speed,
+    reverb,
+    bassOn,
+    bassDb,
+    loopA,
+    loopB,
+    upNext,
+    rest: upcoming.rest.map((x) => x.pathname),
+    blocked,
+  };
+  const remote = useRemote(
+    () => ({ ...local, time: resumeAt.current ?? audioRef.current?.currentTime ?? 0 }),
+    execute,
+    (name) => flash(`${name} ne répond plus`),
+  );
+  const { changed } = remote;
+  // Prévient l'appareil qui nous pilote ; la position n'est envoyée qu'aux sauts, il la fait avancer lui-même
+  const stateKey = JSON.stringify({ ...local, time: 0 });
+  useEffect(changed, [stateKey, changed]);
+
+  const target = remote.target;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!target?.state.playing) return;
+    const id = setInterval(() => tick((n) => n + 1), 500);
+    return () => clearInterval(id);
+  }, [target?.state.playing]);
+  // Son lancé sur l'autre appareil mais pas encore connu ici : on recharge la bibliothèque
+  const targetSong = target?.state.song ?? null;
+  const missing = targetSong && !byPath.has(targetSong.pathname) ? targetSong.pathname : null;
+  useEffect(() => {
+    if (missing) router.refresh();
+  }, [missing, router]);
+
+  // Ce que montre et pilote le lecteur à l'écran : l'appareil choisi, ou celui-ci
+  const shown = target ? target.state : local;
+  const songFrom = (x: NonNullable<PlayerState["song"]>): PlayerSong =>
+    byPath.get(x.pathname) ?? { ...x, url: "", cover: null, size: 0, uploadedAt: "" };
+  const pathsToSongs = (paths: string[]) => paths.map((x) => byPath.get(x)).filter((x): x is PlayerSong => !!x);
+  const shownTime = target?.state.playing
+    ? Math.min(target.state.duration || Infinity, target.state.time + ((Date.now() - target.at) / 1000) * target.state.speed)
+    : shown.time;
+  const send = remote.command;
+  const ui = {
+    ...shown,
+    time: shownTime,
+    song: target ? targetSong && songFrom(targetSong) : current,
+    manual: pathsToSongs(shown.upNext),
+    rest: target ? pathsToSongs(shown.rest) : upcoming.rest,
+    set(v: Partial<Settings>) {
+      if (target) send({ do: "set", settings: v }, v);
+      else applySettings(v);
+    },
+    playSong(song: PlayerSong, list?: PlayerSong[]) {
+      if (!target) return playSong(song, list);
+      // Très longue liste : on n'envoie que la partie autour du son choisi
+      const from = list ? Math.max(0, list.indexOf(song) - 100) : 0;
+      send(
+        { do: "song", pathname: song.pathname, list: list?.slice(from, from + 600).map((x) => x.pathname) },
+        { song: { pathname: song.pathname, title: song.title, artist: song.artist }, playing: true, time: 0, duration: 0 },
+      );
+    },
+    step(dir: 1 | -1) {
+      if (target) send({ do: "step", dir });
+      else step(dir);
+    },
+    togglePlay() {
+      if (!target) togglePlay();
+      else if (!target.state.song && viewSongs[0]) ui.playSong(viewSongs[0], viewSongs);
+      else if (target.state.playing) send({ do: "pause" }, { playing: false });
+      else send({ do: "play" }, { playing: true });
+    },
+    seek(t: number) {
+      if (target) return send({ do: "seek", t }, { time: t });
+      seekTo(t);
+      setTime(t);
+    },
+    loopStart: () => (target ? send({ do: "loopStart" }) : setLoopStart()),
+    loopEnd: () => (target ? send({ do: "loopEnd" }) : setLoopEnd()),
+    loopClear: () => (target ? send({ do: "loopClear" }) : clearLoop()),
+    loopQuick: (sec: number) => (target ? send({ do: "loopQuick", sec }) : quickLoop(sec)),
+  };
+  togglePlayRef.current = ui.togglePlay;
+
+  function chooseDevice(id: string | null) {
+    // Le son ne doit pas sortir des deux appareils à la fois
+    if (id) audioRef.current?.pause();
+    remote.select(id);
+    setShowDevices(false);
+  }
+  function openDevices() {
+    remote.discover();
+    setShowDevices(true);
+  }
+  // Un autre appareil joue pendant que celui-ci est silencieux : on propose de le piloter
+  const suggested = target || playing ? null : (remote.devices.find((d) => d.state.playing && d.state.song) ?? null);
+
+  const looping = ui.loopA != null && ui.loopB != null;
+  const djActive = ui.speed !== 1 || ui.reverb || ui.bassOn || looping || ui.volume > 1;
 
   const speedPresets: [string, number][] = [
     ["Slowed", 0.85],
     ["Normal", 1],
     ["Spedup", 1.15],
   ];
-  const speedLabel = speed === 1 ? "1×" : `${speed.toFixed(2).replace(/0$/, "")}×`;
+  const speedLabel = ui.speed === 1 ? "1×" : `${ui.speed.toFixed(2).replace(/0$/, "")}×`;
 
   function changeVolume(v: number) {
-    setVolume(Math.min(MAX_VOLUME, Math.max(0, Math.round(v * 100) / 100)));
-    setMuted(false);
+    ui.set({ volume: Math.min(MAX_VOLUME, Math.max(0, Math.round(v * 100) / 100)), muted: false });
   }
-  const shownVolume = muted ? 0 : volume;
-  const volumeIcon = muted || volume === 0 ? "🔇" : volume < 0.5 ? "🔉" : "🔊";
+  const shownVolume = ui.muted ? 0 : ui.volume;
+  const volumeIcon = ui.muted || ui.volume === 0 ? "🔇" : ui.volume < 0.5 ? "🔉" : "🔊";
 
   // Contrôles sur l'écran de verrouillage du téléphone
   useEffect(() => {
@@ -906,13 +1073,13 @@ export default function Player({
   }
 
   function playNext(song: PlayerSong) {
-    setUpNext((q) => [song.pathname, ...q.filter((p) => p !== song.pathname)]);
+    ui.set({ upNext: [song.pathname, ...ui.upNext.filter((p) => p !== song.pathname)] });
     setMenuFor(null);
     flash(`« ${song.title} » sera lu ensuite`);
   }
 
   function addToQueue(song: PlayerSong) {
-    setUpNext((q) => [...q.filter((p) => p !== song.pathname), song.pathname]);
+    ui.set({ upNext: [...ui.upNext.filter((p) => p !== song.pathname), song.pathname] });
     setMenuFor(null);
     flash(`« ${song.title} » ajouté à la file`);
   }
@@ -1024,6 +1191,9 @@ export default function Player({
           Mewzic
         </h1>
         <div className="top-actions">
+          <button className={`ghost ${target ? "on" : ""}`} onClick={openDevices} title="Contrôler un autre appareil">
+            🖥
+          </button>
           <button className="primary" onClick={() => fileRef.current?.click()}>
             + Ajouter
           </button>
@@ -1067,7 +1237,7 @@ export default function Player({
             </p>
           </div>
           <div className="pl-actions">
-            <button className="primary" disabled={!viewSongs.length} onClick={() => viewSongs[0] && playSong(viewSongs[0], viewSongs)}>
+            <button className="primary" disabled={!viewSongs.length} onClick={() => viewSongs[0] && ui.playSong(viewSongs[0], viewSongs)}>
               ▶ Lire
             </button>
             <button
@@ -1136,7 +1306,7 @@ export default function Player({
             <ol className="songs ranking">
               {topSongs.map(({ song, plays, seconds }, i) => (
                 <li key={song.pathname}>
-                  <button className="song" onClick={() => playSong(song, topSongs.map((x) => x.song))}>
+                  <button className="song" onClick={() => ui.playSong(song, topSongs.map((x) => x.song))}>
                     <span className="rank">{i + 1}</span>
                     <Cover song={song} />
                     <span className="meta">
@@ -1158,7 +1328,7 @@ export default function Player({
             <ul className="songs">
               {recent.map(({ song, t }) => (
                 <li key={song.pathname + t}>
-                  <button className="song" onClick={() => playSong(song, recent.map((x) => x.song))}>
+                  <button className="song" onClick={() => ui.playSong(song, recent.map((x) => x.song))}>
                     <Cover song={song} />
                     <span className="meta">
                       <span className="title">{song.title}</span>
@@ -1207,12 +1377,12 @@ export default function Player({
       ) : (
         <ul className="songs">
           {viewSongs.map((song) => (
-            <li key={song.url} className={song.url === currentUrl ? "active" : ""}>
-              <button className="song" onClick={() => playSong(song, viewSongs)}>
+            <li key={song.url} className={song.pathname === ui.song?.pathname ? "active" : ""}>
+              <button className="song" onClick={() => ui.playSong(song, viewSongs)}>
                 <Cover song={song} />
                 <span className="meta">
                   <span className="title">
-                    {song.url === currentUrl && playing ? "♪ " : ""}
+                    {song.pathname === ui.song?.pathname && ui.playing ? "♪ " : ""}
                     {song.title}
                   </span>
                   {song.artist && <span className="artist">{song.artist}</span>}
@@ -1243,16 +1413,16 @@ export default function Player({
             <p className="sheet-label">Vitesse · {speedLabel}</p>
             <div className="sheet-chips">
               {speedPresets.map(([label, v]) => (
-                <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
+                <button key={label} className={Math.abs(ui.speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => ui.set({ speed: v })}>
                   {label}
                 </button>
               ))}
-              <button className={reverb ? "chip on" : "chip"} onClick={() => setReverb((r) => !r)}>
+              <button className={ui.reverb ? "chip on" : "chip"} onClick={() => ui.set({ reverb: !ui.reverb })}>
                 Réverbe
               </button>
             </div>
             <div className="speed-row dj-row">
-              <button className="ghost small" onClick={() => setSpeed((v) => Math.max(0.5, Math.round((v - 0.01) * 100) / 100))}>
+              <button className="ghost small" onClick={() => ui.set({ speed: Math.max(0.5, Math.round((ui.speed - 0.01) * 100) / 100) })}>
                 −
               </button>
               <input
@@ -1260,11 +1430,11 @@ export default function Player({
                 min={0.5}
                 max={1.5}
                 step={0.01}
-                value={speed}
-                onChange={(e) => setSpeed(Number(e.target.value))}
+                value={ui.speed}
+                onChange={(e) => ui.set({ speed: Number(e.target.value) })}
                 aria-label="Vitesse"
               />
-              <button className="ghost small" onClick={() => setSpeed((v) => Math.min(1.5, Math.round((v + 0.01) * 100) / 100))}>
+              <button className="ghost small" onClick={() => ui.set({ speed: Math.min(1.5, Math.round((ui.speed + 0.01) * 100) / 100) })}>
                 +
               </button>
             </div>
@@ -1295,44 +1465,43 @@ export default function Player({
               </button>
             </div>
 
-            <p className="sheet-label">Bass boost{bassOn ? ` · +${bassDb} dB` : ""}</p>
+            <p className="sheet-label">Bass boost{ui.bassOn ? ` · +${ui.bassDb} dB` : ""}</p>
             <div className="speed-row dj-row">
-              <button className={bassOn ? "chip on" : "chip"} onClick={() => setBassOn((b) => !b)}>
-                {bassOn ? "Activé" : "Désactivé"}
+              <button className={ui.bassOn ? "chip on" : "chip"} onClick={() => ui.set({ bassOn: !ui.bassOn })}>
+                {ui.bassOn ? "Activé" : "Désactivé"}
               </button>
               <input
                 type="range"
                 min={3}
                 max={18}
                 step={1}
-                value={bassDb}
+                value={ui.bassDb}
                 onChange={(e) => {
-                  setBassDb(Number(e.target.value));
-                  setBassOn(true);
+                  ui.set({ bassDb: Number(e.target.value), bassOn: true });
                 }}
                 aria-label="Puissance des basses"
               />
             </div>
 
             <p className="sheet-label">
-              Boucle{looping ? ` · ${formatTime(loopA!)} → ${formatTime(loopB!)}` : loopA != null ? ` · début ${formatTime(loopA)}` : ""}
+              Boucle{looping ? ` · ${formatTime(ui.loopA!)} → ${formatTime(ui.loopB!)}` : ui.loopA != null ? ` · début ${formatTime(ui.loopA)}` : ""}
             </p>
             <div className="sheet-chips">
-              <button className={loopA != null ? "chip on" : "chip"} onClick={setLoopStart} disabled={!current}>
+              <button className={ui.loopA != null ? "chip on" : "chip"} onClick={ui.loopStart} disabled={!ui.song}>
                 A · début ici
               </button>
-              <button className={looping ? "chip on" : "chip"} onClick={setLoopEnd} disabled={!current}>
+              <button className={looping ? "chip on" : "chip"} onClick={ui.loopEnd} disabled={!ui.song}>
                 B · fin ici
               </button>
-              {(loopA != null || loopB != null) && (
-                <button className="chip" onClick={clearLoop}>
+              {(ui.loopA != null || ui.loopB != null) && (
+                <button className="chip" onClick={ui.loopClear}>
                   ✕ Arrêter
                 </button>
               )}
             </div>
             <div className="sheet-chips dj-quick">
               {[2, 4, 8, 16].map((sec) => (
-                <button key={sec} className="chip" onClick={() => quickLoop(sec)} disabled={!current}>
+                <button key={sec} className="chip" onClick={() => ui.loopQuick(sec)} disabled={!ui.song}>
                   {sec} s
                 </button>
               ))}
@@ -1352,12 +1521,12 @@ export default function Player({
         <div className="sheet-backdrop" onClick={() => setShowQueue(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <p className="sheet-label">En cours</p>
-            {current ? (
+            {ui.song ? (
               <div className="q-row">
-                <Cover song={current} size={40} />
+                <Cover song={ui.song} size={40} />
                 <span className="meta">
-                  <span className="title">{current.title}</span>
-                  {current.artist && <span className="artist">{current.artist}</span>}
+                  <span className="title">{ui.song.title}</span>
+                  {ui.song.artist && <span className="artist">{ui.song.artist}</span>}
                 </span>
               </div>
             ) : (
@@ -1366,16 +1535,16 @@ export default function Player({
 
             <div className="q-head">
               <p className="sheet-label">Dans la file</p>
-              {upcoming.manual.length > 0 && (
-                <button className="ghost small" onClick={() => setUpNext([])}>
+              {ui.manual.length > 0 && (
+                <button className="ghost small" onClick={() => ui.set({ upNext: [] })}>
                   Vider
                 </button>
               )}
             </div>
-            {upcoming.manual.length === 0 ? (
+            {ui.manual.length === 0 ? (
               <p className="sheet-hint">Utilise ⋯ → « Lire ensuite » ou « Ajouter à la file d'attente » sur un son.</p>
             ) : (
-              upcoming.manual.map((song, i) => (
+              ui.manual.map((song, i) => (
                 <div className="q-row" key={song.pathname}>
                   <Cover song={song} size={40} />
                   <span className="meta">
@@ -1385,29 +1554,27 @@ export default function Player({
                   <button
                     className="ghost small"
                     disabled={i === 0}
-                    onClick={() =>
-                      setUpNext((q) => {
-                        const n = [...q];
-                        [n[i - 1], n[i]] = [n[i], n[i - 1]];
-                        return n;
-                      })
-                    }
+                    onClick={() => {
+                      const n = ui.manual.map((s) => s.pathname);
+                      [n[i - 1], n[i]] = [n[i], n[i - 1]];
+                      ui.set({ upNext: n });
+                    }}
                     title="Monter"
                   >
                     ↑
                   </button>
-                  <button className="ghost small" onClick={() => setUpNext((q) => q.filter((p) => p !== song.pathname))} title="Retirer">
+                  <button className="ghost small" onClick={() => ui.set({ upNext: ui.upNext.filter((p) => p !== song.pathname) })} title="Retirer">
                     ✕
                   </button>
                 </div>
               ))
             )}
 
-            {upcoming.rest.length > 0 && (
+            {ui.rest.length > 0 && (
               <>
                 <p className="sheet-label">Ensuite</p>
-                {upcoming.rest.map((song) => (
-                  <button className="q-row q-btn" key={song.pathname} onClick={() => playSong(song)}>
+                {ui.rest.map((song) => (
+                  <button className="q-row q-btn" key={song.pathname} onClick={() => ui.playSong(song)}>
                     <Cover song={song} size={40} />
                     <span className="meta">
                       <span className="title">{song.title}</span>
@@ -1417,7 +1584,7 @@ export default function Player({
                 ))}
               </>
             )}
-            {shuffle && <p className="sheet-hint">Mode aléatoire activé : la suite est tirée au hasard après la file.</p>}
+            {ui.shuffle && <p className="sheet-hint">Mode aléatoire activé : la suite est tirée au hasard après la file.</p>}
             <button className="sheet-item close" onClick={() => setShowQueue(false)}>
               Fermer
             </button>
@@ -1562,74 +1729,89 @@ export default function Player({
 
       {fullView && (
         <div className="full">
-          {current?.cover && <BlurBg src={current.cover} />}
+          {ui.song?.cover && <BlurBg src={ui.song.cover} />}
           <div className="full-shade" />
           <div className="full-top">
             <button className="ghost" onClick={() => setFullView(false)} title="Réduire (Échap)">
               ⌄
             </button>
-            <span className="full-ctx">{playlist?.name ?? (view === "liked" ? "Aimés" : "Mewzic")}</span>
+            <span className="full-ctx">{target ? `🖥 ${target.name}` : playlist?.name ?? (view === "liked" ? "Aimés" : "Mewzic")}</span>
             <button className="ghost" onClick={toggleBrowserFullscreen} title={deviceFs ? "Quitter le plein écran" : "Plein écran de l'appareil"}>
               {deviceFs ? "🗗" : "⛶"}
             </button>
           </div>
           <div className="full-cover">
-            <Cover song={current} size={420} />
+            <Cover song={ui.song} size={420} />
           </div>
           <div className="full-info">
             <div className="meta">
-              <span className="title">{current ? current.title : "Choisis un son"}</span>
-              {current?.artist && <span className="artist">{current.artist}</span>}
+              <span className="title">{ui.song ? ui.song.title : "Choisis un son"}</span>
+              {ui.song?.artist && <span className="artist">{ui.song.artist}</span>}
             </div>
-            {current && (
+            {ui.song && (
               <button
-                className={`ghost heart big ${likedSet.has(current.pathname) ? "liked" : ""}`}
-                onClick={() => toggleLike(current)}
-                title={likedSet.has(current.pathname) ? "Ne plus aimer" : "Aimer"}
+                className={`ghost heart big ${likedSet.has(ui.song.pathname) ? "liked" : ""}`}
+                onClick={() => ui.song && toggleLike(ui.song)}
+                title={likedSet.has(ui.song.pathname) ? "Ne plus aimer" : "Aimer"}
               >
-                {likedSet.has(current.pathname) ? "♥" : "♡"}
+                {likedSet.has(ui.song.pathname) ? "♥" : "♡"}
               </button>
             )}
           </div>
           <div className="seek full-seek">
-            <span>{formatTime(time)}</span>
+            <span>{formatTime(ui.time)}</span>
             <input
               type="range"
               min={0}
-              max={duration || 0}
+              max={ui.duration || 0}
               step={0.1}
-              value={time}
+              value={ui.time}
               onChange={(e) => {
-                const t = Number(e.target.value);
-                seekTo(t);
-                setTime(t);
+                ui.seek(Number(e.target.value));
               }}
             />
-            <span>{formatTime(duration)}</span>
+            <span>{formatTime(ui.duration)}</span>
           </div>
           <div className="controls full-controls">
-            <button className={`ghost ${shuffle ? "on" : ""}`} onClick={() => setShuffle((s) => !s)} title="Aléatoire">
+            <button className={`ghost ${ui.shuffle ? "on" : ""}`} onClick={() => ui.set({ shuffle: !ui.shuffle })} title="Aléatoire">
               ⤮
             </button>
-            <button className="ghost" onClick={() => step(-1)} title="Précédent">
+            <button className="ghost" onClick={() => ui.step(-1)} title="Précédent">
               ⏮
             </button>
-            <button className="play big" onClick={togglePlay} title={playing ? "Pause" : "Lecture"}>
-              {playing ? "❚❚" : "▶"}
+            <button className="play big" onClick={ui.togglePlay} title={ui.playing ? "Pause" : "Lecture"}>
+              {ui.playing ? "❚❚" : "▶"}
             </button>
-            <button className="ghost" onClick={() => step(1)} title="Suivant">
+            <button className="ghost" onClick={() => ui.step(1)} title="Suivant">
               ⏭
             </button>
-            <button className={`ghost ${repeat ? "on" : ""}`} onClick={() => setRepeat((r) => !r)} title="Répéter le son">
+            <button className={`ghost ${ui.repeat ? "on" : ""}`} onClick={() => ui.set({ repeat: !ui.repeat })} title="Répéter le son">
               ↻
             </button>
           </div>
+          {target && (
+            <div className="seek full-seek" title="Volume de l'autre appareil">
+              <button className="ghost small" onClick={() => ui.set({ muted: !ui.muted })} aria-label={ui.muted ? "Remettre le son" : "Couper le son"}>
+                {volumeIcon}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={Math.min(1, shownVolume)}
+                onChange={(e) => changeVolume(Number(e.target.value))}
+                aria-label="Volume de l'autre appareil"
+              />
+              <span>{Math.round(shownVolume * 100)}%</span>
+            </div>
+          )}
           <div className="full-extra">
             <button className={djActive ? "chip on" : "chip"} onClick={() => setShowSpeed(true)}>
               🎧 DJ
             </button>
             {speedPresets.map(([label, v]) => (
-              <button key={label} className={Math.abs(speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => setSpeed(v)}>
+              <button key={label} className={Math.abs(ui.speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => ui.set({ speed: v })}>
                 {label}
               </button>
             ))}
@@ -1639,82 +1821,128 @@ export default function Player({
                 setShowQueue(true);
               }}
             >
-              ☰ File{upNext.length ? ` (${upNext.length})` : ""}
+              ☰ File{ui.upNext.length ? ` (${ui.upNext.length})` : ""}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showDevices && (
+        <div className="sheet-backdrop" onClick={() => setShowDevices(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <p className="sheet-label">Où jouer la musique</p>
+            <button className="q-row q-btn device" onClick={() => chooseDevice(null)}>
+              <span className="device-icon">🎵</span>
+              <span className="meta">
+                <span className="title">Cet appareil</span>
+              </span>
+              {!target && <span className="device-on">✓</span>}
+            </button>
+            {remote.devices.map((d) => (
+              <button className="q-row q-btn device" key={d.id} onClick={() => chooseDevice(d.id)}>
+                <span className="device-icon">{d.kind === "pc" ? "🖥" : "📱"}</span>
+                <span className="meta">
+                  <span className="title">{d.name}</span>
+                  <span className="artist">
+                    {d.state.song ? `${d.state.playing ? "Joue" : "En pause"} · ${d.state.song.title}` : "Rien en lecture"}
+                  </span>
+                </span>
+                {target?.id === d.id && <span className="device-on">✓</span>}
+              </button>
+            ))}
+            {remote.devices.length === 0 && (
+              <p className="sheet-hint">Aucun autre appareil trouvé. Ouvre Mewzic sur ton PC (l'app ou le site) : il apparaîtra ici.</p>
+            )}
+            <button className="sheet-item close" onClick={() => setShowDevices(false)}>
+              Fermer
             </button>
           </div>
         </div>
       )}
 
       <footer className="player">
-        {current && (
+        {target ? (
+          <div className="remote-bar on">
+            <span>{target.state.blocked ? `Clique une fois dans Mewzic sur ${target.name} pour autoriser le son` : `Tu contrôles : ${target.name}`}</span>
+            <button onClick={() => chooseDevice(null)}>Arrêter</button>
+          </div>
+        ) : (
+          suggested && (
+            <div className="remote-bar">
+              <span>
+                {suggested.name} joue « {suggested.state.song?.title} »
+              </span>
+              <button onClick={() => chooseDevice(suggested.id)}>Contrôler</button>
+            </div>
+          )
+        )}
+        {ui.song && (
           <div className="mini-progress" aria-hidden>
-            <span style={{ width: `${duration ? Math.min(100, (time / duration) * 100) : 0}%` }} />
+            <span style={{ width: `${ui.duration ? Math.min(100, (ui.time / ui.duration) * 100) : 0}%` }} />
           </div>
         )}
-        <div className="now" onClick={() => current && setFullView(true)} title={current ? "Ouvrir en plein écran" : undefined}>
-          <Cover song={current} size={48} />
+        <div className="now" onClick={() => ui.song && setFullView(true)} title={ui.song ? "Ouvrir en plein écran" : undefined}>
+          <Cover song={ui.song} size={48} />
           <div className="meta">
-            <span className="title">{current ? current.title : "Choisis un son"}</span>
-            {current?.artist && <span className="artist">{current.artist}</span>}
+            <span className="title">{ui.song ? ui.song.title : "Choisis un son"}</span>
+            {ui.song?.artist && <span className="artist">{ui.song.artist}</span>}
           </div>
-          {current && (
-            <button className="play mini-only" onClick={(e) => { e.stopPropagation(); togglePlay(); }} title={playing ? "Pause" : "Lecture"}>
-              {playing ? "❚❚" : "▶"}
+          {ui.song && (
+            <button className="play mini-only" onClick={(e) => { e.stopPropagation(); ui.togglePlay(); }} title={ui.playing ? "Pause" : "Lecture"}>
+              {ui.playing ? "❚❚" : "▶"}
             </button>
           )}
-          {current && (
-            <button className="ghost mini-only" onClick={(e) => { e.stopPropagation(); step(1); }} title="Suivant">
+          {ui.song && (
+            <button className="ghost mini-only" onClick={(e) => { e.stopPropagation(); ui.step(1); }} title="Suivant">
               ⏭
             </button>
           )}
-          {current && (
+          {ui.song && (
             <button className="ghost expand" onClick={(e) => { e.stopPropagation(); setFullView(true); }} title="Plein écran">
               ⤢
             </button>
           )}
-          {current && (
+          {ui.song && (
             <button
-              className={`ghost heart ${likedSet.has(current.pathname) ? "liked" : ""}`}
+              className={`ghost heart ${likedSet.has(ui.song.pathname) ? "liked" : ""}`}
               onClick={(e) => {
                 e.stopPropagation();
-                toggleLike(current);
+                ui.song && toggleLike(ui.song);
               }}
-              title={likedSet.has(current.pathname) ? "Ne plus aimer" : "Aimer"}
+              title={likedSet.has(ui.song.pathname) ? "Ne plus aimer" : "Aimer"}
             >
-              {likedSet.has(current.pathname) ? "♥" : "♡"}
+              {likedSet.has(ui.song.pathname) ? "♥" : "♡"}
             </button>
           )}
         </div>
         <div className="seek">
-          <span>{formatTime(time)}</span>
+          <span>{formatTime(ui.time)}</span>
           <input
             type="range"
             min={0}
-            max={duration || 0}
+            max={ui.duration || 0}
             step={0.1}
-            value={time}
+            value={ui.time}
             onChange={(e) => {
-              const t = Number(e.target.value);
-              seekTo(t);
-              setTime(t);
+              ui.seek(Number(e.target.value));
             }}
           />
-          <span>{formatTime(duration)}</span>
+          <span>{formatTime(ui.duration)}</span>
         </div>
         <div className="controls">
-          <button className={`ghost ${shuffle ? "on" : ""}`} onClick={() => setShuffle((s) => !s)} title="Aléatoire">
+          <button className={`ghost ${ui.shuffle ? "on" : ""}`} onClick={() => ui.set({ shuffle: !ui.shuffle })} title="Aléatoire">
             ⤮
           </button>
-          <button className="ghost" onClick={() => step(-1)} title="Précédent">
+          <button className="ghost" onClick={() => ui.step(-1)} title="Précédent">
             ⏮
           </button>
-          <button className="play" onClick={togglePlay} title={playing ? "Pause" : "Lecture"}>
-            {playing ? "❚❚" : "▶"}
+          <button className="play" onClick={ui.togglePlay} title={ui.playing ? "Pause" : "Lecture"}>
+            {ui.playing ? "❚❚" : "▶"}
           </button>
-          <button className="ghost" onClick={() => step(1)} title="Suivant">
+          <button className="ghost" onClick={() => ui.step(1)} title="Suivant">
             ⏭
           </button>
-          <button className={`ghost ${repeat ? "on" : ""}`} onClick={() => setRepeat((r) => !r)} title="Répéter le son">
+          <button className={`ghost ${ui.repeat ? "on" : ""}`} onClick={() => ui.set({ repeat: !ui.repeat })} title="Répéter le son">
             ↻
           </button>
           <button
@@ -1722,7 +1950,7 @@ export default function Player({
             onClick={() => setShowQueue((v) => !v)}
             title="File d'attente"
           >
-            ☰{upNext.length > 0 && <span className="badge">{upNext.length}</span>}
+            ☰{ui.upNext.length > 0 && <span className="badge">{ui.upNext.length}</span>}
           </button>
           <button
             className={`ghost speed-btn ${showSpeed || djActive ? "on" : ""}`}
@@ -1732,7 +1960,7 @@ export default function Player({
             }}
             title="Mode DJ (vitesse, volume, bass boost, boucle)"
           >
-            🎧{speed !== 1 ? ` ${speedLabel}` : ""}
+            🎧{ui.speed !== 1 ? ` ${speedLabel}` : ""}
           </button>
           <div className="volume">
             <button
@@ -1747,8 +1975,8 @@ export default function Player({
             </button>
             {showVolume && (
               <div className="volume-pop">
-                <button className="ghost small" onClick={() => setMuted((m) => !m)} title={muted ? "Remettre le son" : "Couper le son"}>
-                  {muted ? "🔇" : "🔊"}
+                <button className="ghost small" onClick={() => ui.set({ muted: !ui.muted })} title={ui.muted ? "Remettre le son" : "Couper le son"}>
+                  {ui.muted ? "🔇" : "🔊"}
                 </button>
                 <input
                   type="range"
@@ -1770,6 +1998,7 @@ export default function Player({
           preload="metadata"
           onPlay={(e) => {
             setPlaying(true);
+            setBlocked(false);
             wakeGraph();
             listen.current.lastT = e.currentTarget.currentTime;
             listen.current.lastAt = Date.now();
@@ -1778,6 +2007,7 @@ export default function Player({
             setPlaying(false);
             saveResume();
           }}
+          onSeeked={changed}
           onTimeUpdate={(e) => {
             if (resumeAt.current != null) return;
             if (Date.now() - lastResumeSave.current > 3000) saveResume();

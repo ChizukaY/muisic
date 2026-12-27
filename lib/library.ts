@@ -11,6 +11,7 @@ export type Library = {
   liked?: string[];
   stats?: Record<string, SongStats>;
   history?: HistoryEntry[];
+  remoteSecret?: string; // secret de la télécommande (voir lib/remote-key.ts)
 };
 
 export const LIBRARY_TAG = "library";
@@ -42,7 +43,7 @@ async function readVersion(latest: { url: string } | null): Promise<Library> {
     // Première fois : reprend la playlist « Liked » créée à la main
     const liked =
       data.liked ?? playlists.find((p) => /^(liked|aim[ée]s?|likes?)$/i.test(p.name.trim()))?.songs.slice() ?? [];
-    return { songs: data.songs ?? {}, playlists, liked, stats: data.stats ?? {}, history: data.history ?? [] };
+    return { songs: data.songs ?? {}, playlists, liked, stats: data.stats ?? {}, history: data.history ?? [], remoteSecret: data.remoteSecret };
   } catch {
     return empty();
   }
