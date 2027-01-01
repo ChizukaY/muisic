@@ -2,7 +2,7 @@
 
 import { upload } from "@vercel/blob/client";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import {
   addToPlaylist,
   createPlaylist,
@@ -20,6 +20,9 @@ import {
   setSongMeta,
 } from "@/app/actions";
 import { useRemote, type Command, type PlayerState, type Settings } from "@/components/useRemote";
+import { useMixInfos } from "@/components/useMixInfos";
+import { Mixer } from "@/lib/mix/mixer.ts";
+import { MIX_MAX, MIX_MIN, planMix } from "@/lib/mix/plan.ts";
 import type { HistoryEntry, Playlist, SongStats } from "@/lib/library";
 import type { PendingStats } from "@/app/actions";
 import type { ArtworkResult } from "@/app/api/artwork/route";
@@ -122,6 +125,7 @@ function Cover({ song, size = 44 }: { song: PlayerSong | null; size?: number }) 
 }
 
 const MAX_VOLUME = 3;
+const NO_SONGS: PlayerSong[] = [];
 
 // Écrêtage doux : fidèle jusqu'à 70 % du niveau maximal, puis arrondi sans jamais dépasser 100 %.
 // La courbe couvre des niveaux de -CLIP_RANGE à +CLIP_RANGE, d'où la division dans le gain qui précède.
@@ -151,7 +155,21 @@ export default function Player({
   history: HistoryEntry[];
 }) {
   const router = useRouter();
+  // Deux balises audio pour pouvoir mélanger deux sons ; audioRef est toujours celle du son en cours
+  const deckA = useRef<HTMLAudioElement>(null);
+  const deckB = useRef<HTMLAudioElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const mixer = useRef<Mixer | null>(null);
+  const onMix = useRef<{ swap: (url: string, el: HTMLAudioElement) => void; failed: () => void }>({ swap() {}, failed() {} });
+  useEffect(() => {
+    if (!deckA.current || !deckB.current) return;
+    audioRef.current ??= deckA.current;
+    mixer.current ??= new Mixer(deckA.current, deckB.current, {
+      swap: (url, el) => onMix.current.swap(url, el),
+      failed: () => onMix.current.failed(),
+    });
+    return () => mixer.current?.destroy();
+  }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const coverRef = useRef<HTMLInputElement>(null);
   const coverTarget = useRef<PlayerSong | null>(null);
@@ -204,6 +222,8 @@ export default function Player({
   }, []);
   const [bassOn, setBassOn] = useState(false);
   const [bassDb, setBassDb] = useState(9);
+  const [mix, setMix] = useState(false);
+  const [mixLen, setMixLen] = useState(10);
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
   const [artFor, setArtFor] = useState<PlayerSong | null>(null);
@@ -324,39 +344,65 @@ export default function Player({
     if (!audio) return;
     if (list) setQueue(list);
     resumeAt.current = null;
+    mixer.current?.cancel();
+    mixer.current?.unlock();
     wakeGraph();
     newListen(song.url);
     setCurrentUrl(song.url);
     audio.src = song.url;
-    audio.preservesPitch = false;
-    audio.playbackRate = Number(localStorage.getItem("muisic-speed")) || 1;
+    mixer.current?.setSpeed(Number(localStorage.getItem("muisic-speed")) || 1);
     audio.play().catch(onPlayRefused);
   }, [wakeGraph, newListen, onPlayRefused]);
 
+  const shufflePick = useRef<{ from: string | null; url: string | null }>({ from: null, url: null });
+  // Son qui suivra celui-ci, choisi à l'avance (même en aléatoire) pour pouvoir préparer le mélange
+  const nextUp = useMemo<PlayerSong | null>(() => {
+    for (const p of upNext) {
+      const song = byPath.get(p);
+      if (song) return song;
+    }
+    const q = queue.length ? queue : viewSongs;
+    if (!q.length) return null;
+    const i = q.findIndex((s) => s.url === currentUrl);
+    if (shuffle && q.length > 1) {
+      const others = q.filter((s) => s.url !== currentUrl);
+      // Tant que le son en cours ne change pas, on garde le même tirage : il est peut-être déjà en préparation
+      const last = shufflePick.current;
+      const kept = last.from === currentUrl ? others.find((s) => s.url === last.url) : undefined;
+      const pick = kept ?? others[Math.floor(Math.random() * others.length)];
+      shufflePick.current = { from: currentUrl, url: pick.url };
+      return pick;
+    }
+    return q[(i + 1) % q.length];
+  }, [queue, viewSongs, shuffle, currentUrl, upNext, byPath]);
+  // Retire de la file d'attente le son qui démarre (et ceux supprimés entre-temps qui le précédaient)
+  const takeFromQueue = useCallback(
+    (song: PlayerSong) => {
+      const i = upNext.indexOf(song.pathname);
+      if (i >= 0 && upNext.slice(0, i).every((p) => !byPath.has(p))) setUpNext(upNext.slice(i + 1));
+    },
+    [upNext, byPath],
+  );
+
   const step = useCallback(
     (dir: 1 | -1) => {
-      if (dir === 1 && upNext.length) {
-        const [first, ...rest] = upNext;
-        setUpNext(rest);
-        const next = byPath.get(first);
-        if (next) {
-          playSong(next);
-          return;
-        }
+      if (dir === 1) {
+        if (!nextUp) return;
+        takeFromQueue(nextUp);
+        playSong(nextUp);
+        return;
       }
       const q = queue.length ? queue : viewSongs;
       if (!q.length) return;
       if (shuffle && q.length > 1) {
-        let next: PlayerSong;
-        do next = q[Math.floor(Math.random() * q.length)];
-        while (next.url === currentUrl);
-        playSong(next);
+        const others = q.filter((s) => s.url !== currentUrl);
+        playSong(others[Math.floor(Math.random() * others.length)]);
         return;
       }
       const i = q.findIndex((s) => s.url === currentUrl);
-      playSong(q[(i + dir + q.length) % q.length]);
+      playSong(q[(i - 1 + q.length) % q.length]);
     },
-    [queue, viewSongs, shuffle, currentUrl, playSong, upNext, byPath],
+    [queue, viewSongs, shuffle, currentUrl, playSong, nextUp, takeFromQueue],
   );
 
   const togglePlay = useCallback(() => {
@@ -367,6 +413,7 @@ export default function Player({
       return;
     }
     if (audio.paused) {
+      mixer.current?.unlock();
       wakeGraph();
       audio.play().catch(onPlayRefused);
     } else audio.pause();
@@ -375,7 +422,10 @@ export default function Player({
   const seekTo = useCallback((t: number) => {
     // Son restauré mais pas encore chargé : on change la position à restaurer
     if (resumeAt.current != null) resumeAt.current = t;
-    else if (audioRef.current) audioRef.current.currentTime = t;
+    else if (audioRef.current) {
+      mixer.current?.cancel();
+      audioRef.current.currentTime = t;
+    }
   }, []);
 
   // Reprise : la position est notée pendant l'écoute, puis restaurée (en pause) à l'ouverture
@@ -629,8 +679,8 @@ export default function Player({
   }, []);
 
   useEffect(() => {
-    const audio = audioRef.current;
-    if (audio) {
+    for (const audio of [deckA.current, deckB.current]) {
+      if (!audio) continue;
       audio.volume = Math.min(1, volume);
       audio.muted = muted;
     }
@@ -646,33 +696,32 @@ export default function Player({
   }, []);
 
   useEffect(() => {
-    const audio = audioRef.current;
-    if (audio) {
-      audio.preservesPitch = false;
-      audio.playbackRate = speed;
-    }
+    mixer.current?.setSpeed(speed);
     localStorage.setItem("muisic-speed", String(speed));
   }, [speed, currentUrl]);
 
-  // Effets DJ (réverbe, bass boost, volume au-delà de 100 %) : le graphe Web Audio n'est créé qu'au premier effet activé
+  // Effets DJ (réverbe, bass boost, volume au-delà de 100 %, mix auto) : le graphe Web Audio n'est créé qu'au premier effet activé
   useEffect(() => {
     setBassOn(localStorage.getItem("muisic-bass") === "1");
     const d = Number(localStorage.getItem("muisic-bass-db"));
     if (d >= 3 && d <= 18) setBassDb(d);
+    setMix(localStorage.getItem("muisic-automix") === "1");
+    const l = Number(localStorage.getItem("muisic-automix-len"));
+    if (l >= MIX_MIN && l <= MIX_MAX) setMixLen(l);
   }, []);
 
   useEffect(() => {
     localStorage.setItem("muisic-reverb", reverb ? "1" : "0");
     localStorage.setItem("muisic-bass", bassOn ? "1" : "0");
     localStorage.setItem("muisic-bass-db", String(bassDb));
-    const audio = audioRef.current;
-    if (!audio) return;
-    if ((reverb || bassOn || boosted) && !audioGraph.current) {
+    localStorage.setItem("muisic-automix", mix ? "1" : "0");
+    localStorage.setItem("muisic-automix-len", String(mixLen));
+    if (!mixer.current) return;
+    if ((reverb || bassOn || boosted || mix) && !audioGraph.current) {
       // iOS coupe Web Audio en arrière-plan, sauf si la page se déclare comme lecteur (Safari 17.5+)
       const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
       if (session) session.type = "playback";
       const ctx = new AudioContext();
-      const src = ctx.createMediaElementSource(audio);
       const len = Math.floor(ctx.sampleRate * 2.8);
       const ir = ctx.createBuffer(2, len, ctx.sampleRate);
       for (let c = 0; c < 2; c++) {
@@ -687,7 +736,7 @@ export default function Player({
       conv.buffer = ir;
       const wet = ctx.createGain();
       const dry = ctx.createGain();
-      src.connect(bass);
+      mixer.current.connect(ctx, bass);
       bass.connect(dry).connect(master);
       bass.connect(conv).connect(wet).connect(master);
       const clip = ctx.createWaveShaper();
@@ -708,7 +757,7 @@ export default function Player({
       if (boosted !== (g.clip.curve !== null)) g.clip.curve = boosted ? softClipCurve() : null;
       wakeGraph();
     }
-  }, [reverb, bassOn, bassDb, volume, boosted, wakeGraph]);
+  }, [reverb, bassOn, bassDb, volume, boosted, mix, mixLen, wakeGraph]);
 
   // Boucle A-B : vérifiée souvent pendant la lecture pour un retour précis au point A
   useEffect(() => {
@@ -762,6 +811,42 @@ export default function Player({
     setLoopB(null);
   }
 
+  // Mix auto : la fin du son en cours se fond dans le début du suivant (voir lib/mix)
+  // Le reste de la bibliothèque n'est analysé d'avance que sur PC, pour ne pas vider le forfait du téléphone
+  const [onPhone, setOnPhone] = useState(true);
+  useEffect(() => setOnPhone(window.matchMedia("(pointer: coarse)").matches), []);
+  const { infos: mixInfos, working: analyzing } = useMixInfos(mix, [current, nextUp], onPhone ? NO_SONGS : songs);
+  // Calage raté sur ce son : 1 = simple fondu, 2 = pas de mélange
+  const [mixFails, setMixFails] = useState<{ url: string | null; n: number }>({ url: null, n: 0 });
+  const fails = mixFails.url === currentUrl ? mixFails.n : 0;
+  const infoOut = current ? mixInfos[current.pathname] : undefined;
+  const infoIn = nextUp ? mixInfos[nextUp.pathname] : undefined;
+  const mixPlan = useMemo(() => {
+    if (!mix || repeat || loopB != null || fails > 1 || !current || !nextUp || nextUp.url === currentUrl || !(duration > 0)) return null;
+    return planMix(infoOut ?? null, infoIn ?? null, duration, mixLen, speed, fails > 0);
+  }, [mix, repeat, loopB, fails, current, nextUp, currentUrl, duration, infoOut, infoIn, mixLen, speed]);
+  const nextUrl = nextUp?.url;
+  useEffect(() => {
+    mixer.current?.prepare(mixPlan && nextUrl ? { url: nextUrl, plan: mixPlan } : null);
+  }, [mixPlan, nextUrl]);
+
+  onMix.current = {
+    swap(url, el) {
+      const song = songs.find((s) => s.url === url);
+      audioRef.current = el;
+      newListen(url);
+      listen.current.lastT = el.currentTime;
+      if (song) takeFromQueue(song);
+      setCurrentUrl(url);
+      setDuration(el.duration);
+      setTime(el.currentTime);
+    },
+    failed() {
+      setMixFails({ url: currentUrl, n: fails + 1 });
+      if (audioRef.current?.ended) step(1);
+    },
+  };
+
   // Télécommande : cet appareil peut être piloté par un autre, ou en piloter un
   const pendingSong = useRef<{ pathname: string; list?: string[] } | null>(null);
   const playPath = useCallback(
@@ -788,6 +873,8 @@ export default function Player({
     if (v.reverb !== undefined) setReverb(v.reverb);
     if (v.bassOn !== undefined) setBassOn(v.bassOn);
     if (v.bassDb !== undefined) setBassDb(Math.min(18, Math.max(3, v.bassDb)));
+    if (v.mix !== undefined) setMix(v.mix);
+    if (v.mixLen !== undefined) setMixLen(Math.min(MIX_MAX, Math.max(MIX_MIN, v.mixLen)));
     if (v.upNext !== undefined) setUpNext(v.upNext);
   }
 
@@ -826,6 +913,8 @@ export default function Player({
     reverb,
     bassOn,
     bassDb,
+    mix,
+    mixLen,
     loopA,
     loopB,
     upNext,
@@ -920,7 +1009,28 @@ export default function Player({
   const suggested = target || playing ? null : (remote.devices.find((d) => d.state.playing && d.state.song) ?? null);
 
   const looping = ui.loopA != null && ui.loopB != null;
-  const djActive = ui.speed !== 1 || ui.reverb || ui.bassOn || looping || ui.volume > 1;
+  const djActive = ui.speed !== 1 || ui.reverb || ui.bassOn || looping || ui.volume > 1 || ui.mix;
+
+  function toggleMix() {
+    // Dans le geste : l'iPhone n'autorise la deuxième platine qu'à ce moment-là
+    if (!target) mixer.current?.unlock();
+    ui.set({ mix: !ui.mix });
+  }
+  // Ce qui va se passer à la fin du son, en clair
+  const mixHint = (() => {
+    if (!ui.mix) return "La fin d'un son se fond dans le début du suivant, avec les rythmes calés, comme un DJ.";
+    if (target) return "Les sons s'enchaînent sur l'autre appareil.";
+    if (!current || !nextUp) return "Lance un son pour préparer le prochain mix.";
+    if (repeat) return "En pause tant que la répétition du son est activée.";
+    if (loopB != null) return "En pause tant qu'une boucle est active.";
+    if (analyzing === current.pathname || analyzing === nextUp.pathname) return "Analyse des deux sons…";
+    if (!mixPlan) return "Pas de mix possible entre ces deux sons.";
+    const title = `Ensuite : ${nextUp.title}`;
+    if (mixPlan.kind === "fade") return `${title} · simple fondu de ${Math.round(mixPlan.len / speed)} s`;
+    const tempo = `${Math.round((infoOut?.tail?.bpm ?? 0) * speed)} BPM`;
+    const key = mixPlan.keysMatch === null ? "" : mixPlan.keysMatch ? " · tonalités qui vont ensemble" : " · tonalités différentes, mix raccourci";
+    return `${title} · rythmes calés à ${tempo} pendant ${Math.round(mixPlan.len / speed)} s${key}`;
+  })();
 
   const speedPresets: [string, number][] = [
     ["Slowed", 0.85],
@@ -1004,7 +1114,8 @@ export default function Player({
       clearTimeout(timer);
       events.forEach((e) => audio.removeEventListener(e, update));
     };
-  }, [discordTitle, discordArtist, discordCover]);
+    // currentUrl : après un mix, le son suivant est sur l'autre balise audio
+  }, [discordTitle, discordArtist, discordCover, currentUrl]);
 
   async function onFiles(files: FileList | null) {
     if (!files?.length) return;
@@ -1180,6 +1291,53 @@ export default function Player({
     if (artist === null) return;
     await run("Enregistrement…", () => setSongMeta(song.pathname, { title, artist }));
   }
+
+  type DeckEvent = SyntheticEvent<HTMLAudioElement>;
+  // Seule la platine du son en cours compte ; l'autre prépare le son suivant ou finit de s'effacer
+  const live = (fn: (audio: HTMLAudioElement) => void) => (e: DeckEvent) => {
+    if (e.currentTarget === audioRef.current) fn(e.currentTarget);
+  };
+  const deckEvents = {
+    onPlay: live((audio) => {
+      setPlaying(true);
+      setBlocked(false);
+      wakeGraph();
+      listen.current.lastT = audio.currentTime;
+      listen.current.lastAt = Date.now();
+    }),
+    onPause: live((audio) => {
+      // Arrivé au bout, le navigateur signale aussi une pause : le mélange en cours doit continuer
+      if (audio.ended && mixer.current?.busy) return;
+      mixer.current?.cancel();
+      setPlaying(false);
+      saveResume();
+    }),
+    onSeeked: live(changed),
+    onTimeUpdate: live((audio) => {
+      if (resumeAt.current != null) return;
+      if (Date.now() - lastResumeSave.current > 3000) saveResume();
+      setTime(audio.currentTime);
+      trackTime(audio.currentTime, audio.duration);
+      mixer.current?.tick();
+    }),
+    onLoadedMetadata: live((audio) => {
+      setDuration(audio.duration);
+      const t = resumeAt.current;
+      if (t == null) return;
+      resumeAt.current = null;
+      // Son arrêté tout à la fin : on le reprend au début
+      audio.currentTime = t < audio.duration - 2 ? t : 0;
+    }),
+    onEnded: live((audio) => {
+      trackTime(audio.duration, audio.duration);
+      if (mixer.current?.busy) return;
+      if (repeat) {
+        newListen(currentUrl);
+        audio.currentTime = 0;
+        audio.play();
+      } else step(1);
+    }),
+  };
 
   const inPlaylist = (song: PlayerSong) => playlists.filter((p) => p.songs.includes(song.pathname));
 
@@ -1409,6 +1567,37 @@ export default function Player({
         <div className="sheet-backdrop" onClick={() => setShowSpeed(false)}>
           <div className="sheet dj" onClick={(e) => e.stopPropagation()}>
             <p className="dj-title">🎧 Mode DJ</p>
+
+            <p className="sheet-label">Mix auto{ui.mix ? ` · ${ui.mixLen} s` : ""}</p>
+            <div className="speed-row dj-row">
+              <button className={ui.mix ? "chip on" : "chip"} onClick={toggleMix} aria-pressed={!!ui.mix}>
+                {ui.mix ? "Activé" : "Désactivé"}
+              </button>
+              <input
+                type="range"
+                min={MIX_MIN}
+                max={MIX_MAX}
+                step={1}
+                value={ui.mixLen ?? 10}
+                disabled={!ui.mix}
+                onChange={(e) => ui.set({ mixLen: Number(e.target.value) })}
+                aria-label="Durée du mix en secondes"
+              />
+            </div>
+            <p className="sheet-hint">{mixHint}</p>
+            {ui.mix && !target && mixPlan && time < mixPlan.out - 10 * speed && (
+              <div className="sheet-chips dj-quick">
+                <button
+                  className="chip"
+                  onClick={() => {
+                    ui.seek(mixPlan.out - 8 * speed);
+                    if (!playing) togglePlay();
+                  }}
+                >
+                  ⏩ Écouter l'enchaînement
+                </button>
+              </div>
+            )}
 
             <p className="sheet-label">Vitesse · {speedLabel}</p>
             <div className="sheet-chips">
@@ -1810,6 +1999,9 @@ export default function Player({
             <button className={djActive ? "chip on" : "chip"} onClick={() => setShowSpeed(true)}>
               🎧 DJ
             </button>
+            <button className={ui.mix ? "chip on" : "chip"} onClick={toggleMix} aria-pressed={!!ui.mix}>
+              Mix auto
+            </button>
             {speedPresets.map(([label, v]) => (
               <button key={label} className={Math.abs(ui.speed - v) < 0.001 ? "chip on" : "chip"} onClick={() => ui.set({ speed: v })}>
                 {label}
@@ -1958,7 +2150,7 @@ export default function Player({
               setShowSpeed(true);
               setShowVolume(false);
             }}
-            title="Mode DJ (vitesse, volume, bass boost, boucle)"
+            title="Mode DJ (mix auto, vitesse, volume, bass boost, boucle)"
           >
             🎧{ui.speed !== 1 ? ` ${speedLabel}` : ""}
           </button>
@@ -1992,46 +2184,8 @@ export default function Player({
             )}
           </div>
         </div>
-        <audio
-          ref={audioRef}
-          crossOrigin="anonymous"
-          preload="metadata"
-          onPlay={(e) => {
-            setPlaying(true);
-            setBlocked(false);
-            wakeGraph();
-            listen.current.lastT = e.currentTarget.currentTime;
-            listen.current.lastAt = Date.now();
-          }}
-          onPause={() => {
-            setPlaying(false);
-            saveResume();
-          }}
-          onSeeked={changed}
-          onTimeUpdate={(e) => {
-            if (resumeAt.current != null) return;
-            if (Date.now() - lastResumeSave.current > 3000) saveResume();
-            setTime(e.currentTarget.currentTime);
-            trackTime(e.currentTarget.currentTime, e.currentTarget.duration);
-          }}
-          onLoadedMetadata={(e) => {
-            const audio = e.currentTarget;
-            setDuration(audio.duration);
-            const t = resumeAt.current;
-            if (t == null) return;
-            resumeAt.current = null;
-            // Son arrêté tout à la fin : on le reprend au début
-            audio.currentTime = t < audio.duration - 2 ? t : 0;
-          }}
-          onEnded={(e) => {
-            trackTime(e.currentTarget.duration, e.currentTarget.duration);
-            if (repeat && audioRef.current) {
-              newListen(currentUrl);
-              audioRef.current.currentTime = 0;
-              audioRef.current.play();
-            } else step(1);
-          }}
-        />
+        <audio ref={deckA} crossOrigin="anonymous" preload="metadata" {...deckEvents} />
+        <audio ref={deckB} crossOrigin="anonymous" preload="metadata" {...deckEvents} />
       </footer>
     </div>
   );
