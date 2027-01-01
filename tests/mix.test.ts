@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyze } from "../lib/mix/analyze.ts";
-import { keysMatch, planMix } from "../lib/mix/plan.ts";
+import { keysMatch, MIX_AUTO, planMix } from "../lib/mix/plan.ts";
 import { synth, type Part } from "./synth.ts";
 
 const full = { drums: true, bass: true, chords: true };
@@ -57,6 +57,33 @@ test("les voix ne se superposent pas quand on peut l'éviter", () => {
   const p = planMix(sungOut, late, sungOut.dur, 8)!;
   assert.equal(p.kind, "beat");
   assert.ok(p.in + p.len <= 6 * (240 / 124) + 0.5, `entrée à ${p.in}, ${p.len} s`);
+});
+
+test("la durée automatique reste raisonnable et rapide à calculer", () => {
+  const t = performance.now();
+  const p = planMix(a, b, a.dur, MIX_AUTO, 1, { loops: true })!;
+  assert.ok(performance.now() - t < 150);
+  assert.ok(p.kind === "beat" && p.len >= 3 && p.len <= 20, `${p.len}`);
+});
+
+test("grand écart de tempo : chaque son fait la moitié du chemin", () => {
+  const p = planMix(a, { ...b, head: { ...b.head!, bpm: 138 } }, a.dur, 8)!;
+  assert.equal(p.kind, "beat");
+  assert.ok(Math.abs(p.bend * 124 - p.bend * p.ratio * 138) < 0.01);
+  assert.ok(p.bend > 1 && p.bend < 1.07 && p.bend * p.ratio > 0.93);
+  assert.equal(planMix(a, { ...b, head: { ...b.head!, bpm: 138 } }, a.dur, 8, 1.15)!.kind, "fade");
+});
+
+test("fin instrumentale trop courte et suivant chanté d'entrée : on boucle la fin", () => {
+  const o = { bpm: 124, root: 57, minor: true };
+  const short = make(o, [{ bars: 8, ...full }, { bars: 20, ...full, voice: true }, { bars: 2, ...full }]);
+  const sungAll = make(o, [{ bars: 20, ...full, voice: true }, { bars: 12, ...full }]);
+  const p = planMix(short, sungAll, short.dur, 8, 1, { loops: true })!;
+  assert.ok(p.loop, "pas de boucle");
+  const bar = 240 / 124;
+  assert.ok(p.loop.at - p.loop.len >= 28 * bar - 0.1, `boucle prise trop tôt : ${p.loop.at}`);
+  assert.ok(p.out < p.loop.at && p.out + p.len > p.loop.at);
+  assert.equal(planMix(short, sungAll, short.dur, 8)!.loop, null);
 });
 
 test("tempos trop différents : simple fondu, doubles : calés", () => {
