@@ -100,9 +100,10 @@ type State =
   | { at: "idle" }
   | { at: "ready"; url: string; plan: MixPlan; loaded: boolean; starting: boolean }
   // Le son suivant tourne en silence ou commence à peine ; l'ancien reste le son « en cours »
-  | { at: "locking"; url: string; plan: MixPlan; t1: number; from: number }
+  // `t0` : heure où le passage déjà fabriqué a pris le relais (mix croisé seulement)
+  | { at: "locking"; url: string; plan: MixPlan; t1: number; from: number; t0?: number; started?: boolean }
   // Le nouveau son est devenu le son « en cours », l'ancien s'efface
-  | { at: "mixing"; plan: MixPlan; t1: number }
+  | { at: "mixing"; plan: MixPlan; t1: number; t0?: number }
   | { at: "settling"; from: number; t0: number };
 
 export class Mixer {
@@ -113,6 +114,7 @@ export class Mixer {
   private speed = 1;
   /** Vitesse du son en cours par rapport à la vitesse choisie, tant que son tempo est calé sur le précédent */
   private factor = 1;
+  private to: AudioNode | null = null;
   private unlocked = false;
   private clock: Worker | null = null;
   /** Écart de calage, lissé, en secondes */
@@ -153,6 +155,7 @@ export class Mixer {
   /** Branche les deux platines sur les effets. Une seule fois : une balise ne peut être branchée qu'une fois */
   connect(ctx: AudioContext, to: AudioNode) {
     this.ctx = ctx;
+    this.to = to;
     for (const d of this.decks) {
       d.cut = ctx.createBiquadFilter();
       d.cut.type = "lowshelf";
@@ -271,6 +274,15 @@ export class Mixer {
     this.clock = null;
   }
 
+  /** Retire les effets d'une platine sans toucher à son volume */
+  private clearEffects(d: Deck) {
+    const t = this.ctx!.currentTime;
+    for (const [p, v] of [[d.cut!.gain, 0], [d.dry!.gain, 1], [d.muffle!.frequency, OPEN]] as const) {
+      p.cancelScheduledValues(0);
+      p.setValueAtTime(v, t);
+    }
+  }
+
   private reset(d: Deck, ramp = 0) {
     if (!d.gain || !d.cut || !d.dry || !d.muffle || !this.ctx) return;
     const t = this.ctx.currentTime;
@@ -302,6 +314,13 @@ export class Mixer {
     if (s.at === "ready") this.tickReady(s, a);
     else if (s.at === "locking") this.tickLocking(s, a);
     else if (s.at === "mixing") {
+      if (s.t0 !== undefined) {
+        const now = this.ctx!.currentTime;
+        this.listen([this.active]);
+        this.followMash(s.plan, s.t0, this.active, now < s.t1 - 0.4 ? 0.12 : 0.01);
+        if (now >= s.t1 + 0.05) this.finish(s.plan);
+        return;
+      }
       this.listen([0, 1]);
       // Encore discret, le nouveau son peut être corrigé vite ; ensuite, seulement de façon inaudible
       const heard = 1 - ((s.t1 - this.ctx!.currentTime) * this.other.el.playbackRate) / s.plan.len;
@@ -341,6 +360,7 @@ export class Mixer {
     this.bend(plan, left);
     if (plan.loop && left < 10) this.loadLoop(a.src, plan);
     this.listen([this.active]);
+    if (plan.mash) return this.tickMash(s, a, b);
     const at = Math.max(0, plan.in - lead * rate);
     if (left > lead + 0.3) {
       if (b.readyState >= 1 && !b.seeking && Math.abs(b.currentTime - at) > 0.001) b.currentTime = at;
@@ -373,6 +393,80 @@ export class Mixer {
     );
   }
 
+  // Mix croisé : le passage a été fabriqué à l'avance. Il remplace le premier son au bon moment, et le second
+  // tourne en silence derrière lui, calé sur l'horloge audio, pour reprendre la main à la fin.
+  private tickMash(s: Extract<State, { at: "ready" }>, a: HTMLAudioElement, b: HTMLAudioElement) {
+    const { plan } = s;
+    const mash = plan.mash!;
+    const ctx = this.ctx!;
+    const at = Math.max(0, plan.in);
+    const left = (plan.out - (a.currentTime - (this.cur.ear?.offset ?? 0))) / a.playbackRate;
+    if (left > 0.6) {
+      if (b.readyState >= 1 && !b.seeking && Math.abs(b.currentTime - at) > 0.001) b.currentTime = at;
+      return;
+    }
+    if (left < 0.05 || ctx.state !== "running" || b.readyState < 3) return this.fail();
+    const t0 = ctx.currentTime + left;
+    const t1 = t0 + plan.len / (this.speed * plan.bend);
+    const buffer = ctx.createBuffer(2, mash.audio[0].length, mash.rate);
+    mash.audio.forEach((c, i) => buffer.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+    const src = ctx.createBufferSource();
+    const level = ctx.createGain();
+    src.buffer = buffer;
+    src.playbackRate.value = this.speed;
+    const ramp = (p: AudioParam, from: number, to: number, t: number, len: number) => {
+      p.setValueAtTime(from, t);
+      p.linearRampToValueAtTime(to, t + len);
+    };
+    const [g1, g2] = [this.cur.gain!.gain, this.other.gain!.gain];
+    for (const p of [g1, g2]) p.cancelScheduledValues(0);
+    level.gain.setValueAtTime(0, ctx.currentTime);
+    g2.setValueAtTime(0, ctx.currentTime);
+    ramp(level.gain, 0, 1, t0, 0.01);
+    ramp(g1, 1, 0, t0, 0.01);
+    ramp(level.gain, 1, 0, t1 - 0.05, 0.05);
+    ramp(g2, 0, 1, t1 - 0.05, 0.05);
+    this.clearEffects(this.other);
+    src.connect(level).connect(this.to!);
+    src.start(t0);
+    this.circle = src;
+    this.circleLevel = level;
+    this.factor = plan.bend;
+    this.drift = null;
+    this.on.mixing(true);
+    this.state = { at: "locking", url: s.url, plan, t1, from: at, t0, started: false };
+  }
+
+  private lockMash(s: Extract<State, { at: "locking" }>, t0: number, b: HTMLAudioElement) {
+    const { plan } = s;
+    const now = this.ctx!.currentTime;
+    const done = (now - t0) * this.speed * plan.bend;
+    if (!s.started) {
+      if (done < 0 || plan.in + done * plan.ratio < s.from) return;
+      s.started = true;
+      this.setRate(b, this.speed * plan.bend * plan.ratio);
+      this.hear(1 - this.active, plan.grids?.[1] ?? null);
+      b.play().catch(() => this.state === s && this.fail());
+      return;
+    }
+    this.listen([1 - this.active]);
+    this.followMash(plan, t0, 1 - this.active, 0.12);
+    if (done < plan.mash!.turn) return;
+    if (b.paused || b.readyState < 3 || b.currentTime <= s.from + 0.1) {
+      if (now > s.t1 - 1) this.fail();
+      return;
+    }
+    this.active = 1 - this.active;
+    this.factor = plan.bend * plan.ratio;
+    this.state = { at: "mixing", plan, t1: s.t1, t0 };
+    this.on.swap(s.url, b);
+  }
+
+  private followMash(plan: MixPlan, t0: number, deck: number, max: number) {
+    const pace = this.speed * plan.bend * plan.ratio;
+    this.steer(deck, plan.in + (this.ctx!.currentTime - t0) * pace, pace, max, 0);
+  }
+
   private fail() {
     this.other.el.pause();
     this.stopLoop();
@@ -387,6 +481,7 @@ export class Mixer {
 
   private tickLocking(s: Extract<State, { at: "locking" }>, a: HTMLAudioElement) {
     const b = this.other.el;
+    if (s.t0 !== undefined) return this.lockMash(s, s.t0, b);
     const since = (a.currentTime - s.plan.out) / a.playbackRate;
     // Tant qu'on n'entend presque rien, on peut corriger vite
     this.bend(s.plan, -since);
@@ -408,12 +503,17 @@ export class Mixer {
     // Le premier son est fini (sa boucle continue seule) : on garde exactement le même tempo
     if (a.el.ended || a.el.paused) return this.setRate(b.el, a.el.playbackRate * plan.ratio);
     const posA = a.el.currentTime - (a.ear?.offset ?? 0);
-    const posB = b.el.currentTime - (b.ear?.offset ?? a.ear?.offset ?? 0);
-    const late = posB - (plan.in + (posA - plan.out) * plan.ratio);
+    this.steer(to, plan.in + (posA - plan.out) * plan.ratio, a.el.playbackRate * plan.ratio, max, a.ear?.offset ?? 0);
+  }
+
+  /** Amène doucement une platine à la position `goal` en jouant autour de la vitesse `pace` */
+  private steer(deck: number, goal: number, pace: number, max: number, guess: number) {
+    const b = this.decks[deck];
+    const late = b.el.currentTime - (b.ear?.offset ?? guess) - goal;
     // Les positions annoncées tremblent de quelques millisecondes : on lisse, sauf gros écart
     this.drift = this.drift === null || Math.abs(late - this.drift) > 0.03 ? late : this.drift + 0.25 * (late - this.drift);
     const fix = Math.abs(this.drift) < 0.005 ? 0 : Math.max(-max, Math.min(max, -this.drift * 1.5));
-    this.setRate(b.el, a.el.playbackRate * plan.ratio * (1 + fix));
+    this.setRate(b.el, pace * (1 + fix));
   }
 
   /** Le son qui finit glisse doucement vers le tempo de rencontre */
@@ -431,6 +531,7 @@ export class Mixer {
   // Boucle : quelques mesures du son qui finit, rejouées à l'échantillon près pour faire le pont
   private loop: { key: string; buffer: AudioBuffer | null } | null = null;
   private circle: AudioBufferSourceNode | null = null;
+  private circleLevel: GainNode | null = null;
 
   private async loadLoop(url: string, plan: MixPlan) {
     const { at, len } = plan.loop!;
@@ -478,12 +579,16 @@ export class Mixer {
     src.connect(level).connect(d.cut!);
     src.start(t);
     this.circle = src;
+    this.circleLevel = level;
   }
 
   private stopLoop(tail = 0.12) {
     const src = this.circle;
     this.circle = null;
     this.loop = null;
+    const level = this.circleLevel?.gain;
+    level?.cancelScheduledValues(0);
+    level?.setTargetAtTime(0, this.ctx!.currentTime, 0.02);
     // Après le court fondu de sortie, pour ne pas claquer
     src?.stop(this.ctx!.currentTime + tail);
   }

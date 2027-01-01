@@ -20,6 +20,8 @@ export type MixPlan = {
   beat: number;
   /** Rythmes des deux sons, pour vérifier le calage à l'écoute */
   grids: [Grid, Grid] | null;
+  /** Passage déjà fabriqué (voix et instrus croisées) à jouer à la place d'un mélange en direct */
+  mash?: { audio: [Float32Array, Float32Array]; rate: number; turn: number };
   /** Les deux tonalités vont-elles ensemble ? null si inconnu */
   keysMatch: boolean | null;
 };
@@ -43,6 +45,35 @@ export function keysMatch(a: MixInfo, b: MixInfo): boolean | null {
   const fifths = (((semis * 7) % 12) + 12) % 12;
   const near = Math.min(fifths, 12 - fifths);
   return near === 0 || (near === 1 && a.key < 12 === b.key < 12);
+}
+
+/** Demi-tons à ajouter au son `a` pour que sa tonalité aille avec celle de `b` : au plus 2, 0 si inconnu */
+export function keyShift(a: MixInfo, b: MixInfo): number {
+  if (a.key < 0 || b.key < 0) return 0;
+  const major = (x: MixInfo) => (x.key < 12 ? x.key : x.key - 12 + 3) + x.tune / 100;
+  const diff = major(b) - major(a);
+  // Même tonalité, ou voisine d'une quinte
+  return [0, 5, 7]
+    .map((near) => {
+      const d = (((diff - near) % 12) + 12) % 12;
+      return d > 6 ? d - 12 : d;
+    })
+    .sort((x, y) => Math.abs(x) - Math.abs(y))[0];
+}
+
+/** Comment caler le rythme de `B` sur celui de `A` ; null si c'est impossible proprement */
+export function beatRatio(A: Grid | null, B: Grid | null, speed: number): { ratio: number; bend: number } | null {
+  if (!A || !B || A.conf < MIN_CONF || B.conf < MIN_CONF) return null;
+  // Un son à 75 peut se caler sur un son à 150 : un temps sur deux
+  // Hors vitesse normale la hauteur suit la vitesse : on s'autorise donc moins d'écart
+  const limit = speed === 1 ? 0.17 : 0.05;
+  const ratio = [1, 2, 0.5]
+    .map((m) => A.bpm / (B.bpm * m))
+    .sort((x, y) => Math.abs(Math.log(x)) - Math.abs(Math.log(y)))
+    .find((r) => Math.abs(Math.log(r)) <= limit);
+  if (!ratio) return null;
+  // Petit écart : seul le son qui arrive s'adapte. Grand écart : chacun fait la moitié du chemin
+  return { ratio, bend: Math.abs(Math.log(ratio)) > 0.05 ? 1 / Math.sqrt(ratio) : 1 };
 }
 
 /** Moyenne (0 à 1) d'une courbe « un chiffre par seconde » qui commence à `from` */
@@ -84,18 +115,9 @@ export function planMix(
   const plain = () => fade(out, into, dur, auto ? 6 * speed : wanted, match);
   const A = out?.tail;
   const B = into?.head;
-  if (simple || !out || !into || !A || !B || A.conf < MIN_CONF || B.conf < MIN_CONF) return plain();
-
-  // Un son à 75 peut se caler sur un son à 150 : un temps sur deux
-  // Hors vitesse normale la hauteur suit la vitesse : on s'autorise donc moins d'écart
-  const limit = speed === 1 ? 0.17 : 0.05;
-  const ratio = [1, 2, 0.5]
-    .map((m) => A.bpm / (B.bpm * m))
-    .sort((x, y) => Math.abs(Math.log(x)) - Math.abs(Math.log(y)))
-    .find((r) => Math.abs(Math.log(r)) <= limit);
-  if (!ratio) return plain();
-  // Petit écart : seul le son qui arrive s'adapte. Grand écart : chacun fait la moitié du chemin
-  const bend = Math.abs(Math.log(ratio)) > 0.05 ? 1 / Math.sqrt(ratio) : 1;
+  const tempo = beatRatio(A ?? null, B ?? null, speed);
+  if (simple || !out || !into || !A || !B || !tempo) return plain();
+  const { ratio, bend } = tempo;
 
   const beat = 60 / A.bpm;
   const barA = 4 * beat;
