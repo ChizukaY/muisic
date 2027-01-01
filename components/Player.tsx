@@ -22,7 +22,7 @@ import {
 import { useRemote, type Command, type PlayerState, type Settings } from "@/components/useRemote";
 import { useMixInfos } from "@/components/useMixInfos";
 import { Mixer } from "@/lib/mix/mixer.ts";
-import { MIX_MAX, MIX_MIN, planMix } from "@/lib/mix/plan.ts";
+import { MIX_AUTO, MIX_MAX, MIX_MIN, planMix } from "@/lib/mix/plan.ts";
 import type { HistoryEntry, Playlist, SongStats } from "@/lib/library";
 import type { PendingStats } from "@/app/actions";
 import type { ArtworkResult } from "@/app/api/artwork/route";
@@ -166,6 +166,7 @@ export default function Player({
     audioRef.current ??= deckA.current;
     mixer.current ??= new Mixer(deckA.current, deckB.current, {
       swap: (url, el) => onMix.current.swap(url, el),
+      mixing: setMixing,
       failed: () => onMix.current.failed(),
     });
     return () => mixer.current?.destroy();
@@ -223,7 +224,8 @@ export default function Player({
   const [bassOn, setBassOn] = useState(false);
   const [bassDb, setBassDb] = useState(9);
   const [mix, setMix] = useState(false);
-  const [mixLen, setMixLen] = useState(10);
+  const [mixLen, setMixLen] = useState(MIX_AUTO);
+  const [mixing, setMixing] = useState(false); // un mélange est en train de s'entendre
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
   const [artFor, setArtFor] = useState<PlayerSong | null>(null);
@@ -706,7 +708,7 @@ export default function Player({
     const d = Number(localStorage.getItem("muisic-bass-db"));
     if (d >= 3 && d <= 18) setBassDb(d);
     setMix(localStorage.getItem("muisic-automix") === "1");
-    const l = Number(localStorage.getItem("muisic-automix-len"));
+    const l = Number(localStorage.getItem("muisic-automix-dur"));
     if (l >= MIX_MIN && l <= MIX_MAX) setMixLen(l);
   }, []);
 
@@ -715,7 +717,7 @@ export default function Player({
     localStorage.setItem("muisic-bass", bassOn ? "1" : "0");
     localStorage.setItem("muisic-bass-db", String(bassDb));
     localStorage.setItem("muisic-automix", mix ? "1" : "0");
-    localStorage.setItem("muisic-automix-len", String(mixLen));
+    localStorage.setItem("muisic-automix-dur", String(mixLen));
     if (!mixer.current) return;
     if ((reverb || bassOn || boosted || mix) && !audioGraph.current) {
       // iOS coupe Web Audio en arrière-plan, sauf si la page se déclare comme lecteur (Safari 17.5+)
@@ -823,8 +825,8 @@ export default function Player({
   const infoIn = nextUp ? mixInfos[nextUp.pathname] : undefined;
   const mixPlan = useMemo(() => {
     if (!mix || repeat || loopB != null || fails > 1 || !current || !nextUp || nextUp.url === currentUrl || !(duration > 0)) return null;
-    return planMix(infoOut ?? null, infoIn ?? null, duration, mixLen, speed, fails > 0);
-  }, [mix, repeat, loopB, fails, current, nextUp, currentUrl, duration, infoOut, infoIn, mixLen, speed]);
+    return planMix(infoOut ?? null, infoIn ?? null, duration, mixLen, speed, { simple: fails > 0, loops: !onPhone });
+  }, [onPhone, mix, repeat, loopB, fails, current, nextUp, currentUrl, duration, infoOut, infoIn, mixLen, speed]);
   const nextUrl = nextUp?.url;
   useEffect(() => {
     mixer.current?.prepare(mixPlan && nextUrl ? { url: nextUrl, plan: mixPlan } : null);
@@ -874,7 +876,7 @@ export default function Player({
     if (v.bassOn !== undefined) setBassOn(v.bassOn);
     if (v.bassDb !== undefined) setBassDb(Math.min(18, Math.max(3, v.bassDb)));
     if (v.mix !== undefined) setMix(v.mix);
-    if (v.mixLen !== undefined) setMixLen(Math.min(MIX_MAX, Math.max(MIX_MIN, v.mixLen)));
+    if (v.mixLen !== undefined) setMixLen(v.mixLen === MIX_AUTO ? MIX_AUTO : Math.min(MIX_MAX, Math.max(MIX_MIN, v.mixLen)));
     if (v.upNext !== undefined) setUpNext(v.upNext);
   }
 
@@ -1027,9 +1029,10 @@ export default function Player({
     if (!mixPlan) return "Pas de mix possible entre ces deux sons.";
     const title = `Ensuite : ${nextUp.title}`;
     if (mixPlan.kind === "fade") return `${title} · simple fondu de ${Math.round(mixPlan.len / speed)} s`;
-    const tempo = `${Math.round((infoOut?.tail?.bpm ?? 0) * speed)} BPM`;
+    const tempo = `${Math.round((infoOut?.tail?.bpm ?? 0) * speed * mixPlan.bend)} BPM`;
     const key = mixPlan.keysMatch === null ? "" : mixPlan.keysMatch ? " · tonalités qui vont ensemble" : " · tonalités différentes, mix raccourci";
-    return `${title} · rythmes calés à ${tempo} pendant ${Math.round(mixPlan.len / speed)} s${key}`;
+    const loop = mixPlan.loop ? ", avec un passage en boucle pour faire le pont" : "";
+    return `${title} · rythmes calés à ${tempo} pendant ${Math.round(mixPlan.len / speed)} s${loop}${key}`;
   })();
 
   const speedPresets: [string, number][] = [
@@ -1568,7 +1571,7 @@ export default function Player({
           <div className="sheet dj" onClick={(e) => e.stopPropagation()}>
             <p className="dj-title">🎧 Mode DJ</p>
 
-            <p className="sheet-label">Mix auto{ui.mix ? ` · ${ui.mixLen} s` : ""}</p>
+            <p className="sheet-label">Mix auto{ui.mix ? (ui.mixLen ? ` · ${ui.mixLen} s` : " · durée auto") : ""}</p>
             <div className="speed-row dj-row">
               <button className={ui.mix ? "chip on" : "chip"} onClick={toggleMix} aria-pressed={!!ui.mix}>
                 {ui.mix ? "Activé" : "Désactivé"}
@@ -1578,11 +1581,16 @@ export default function Player({
                 min={MIX_MIN}
                 max={MIX_MAX}
                 step={1}
-                value={ui.mixLen ?? 10}
+                value={ui.mixLen || 10}
                 disabled={!ui.mix}
                 onChange={(e) => ui.set({ mixLen: Number(e.target.value) })}
                 aria-label="Durée du mix en secondes"
               />
+              {ui.mix && (
+                <button className={ui.mixLen ? "chip" : "chip on"} onClick={() => ui.set({ mixLen: ui.mixLen ? MIX_AUTO : 10 })} aria-pressed={!ui.mixLen}>
+                  Durée auto
+                </button>
+              )}
             </div>
             <p className="sheet-hint">{mixHint}</p>
             {ui.mix && !target && mixPlan && time < mixPlan.out - 10 * speed && (
@@ -1924,7 +1932,7 @@ export default function Player({
             <button className="ghost" onClick={() => setFullView(false)} title="Réduire (Échap)">
               ⌄
             </button>
-            <span className="full-ctx">{target ? `🖥 ${target.name}` : playlist?.name ?? (view === "liked" ? "Aimés" : "Mewzic")}</span>
+            <span className="full-ctx">{target ? `🖥 ${target.name}` : mixing ? "Mix en cours…" : playlist?.name ?? (view === "liked" ? "Aimés" : "Mewzic")}</span>
             <button className="ghost" onClick={toggleBrowserFullscreen} title={deviceFs ? "Quitter le plein écran" : "Plein écran de l'appareil"}>
               {deviceFs ? "🗗" : "⛶"}
             </button>
