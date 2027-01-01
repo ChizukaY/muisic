@@ -21,6 +21,7 @@ import {
 } from "@/app/actions";
 import { useRemote, type Command, type PlayerState, type Settings } from "@/components/useRemote";
 import { useMixInfos } from "@/components/useMixInfos";
+import { useMash } from "@/components/useMash";
 import { Mixer } from "@/lib/mix/mixer.ts";
 import { MIX_AUTO, MIX_MAX, MIX_MIN, planMix } from "@/lib/mix/plan.ts";
 import type { HistoryEntry, Playlist, SongStats } from "@/lib/library";
@@ -225,6 +226,7 @@ export default function Player({
   const [bassDb, setBassDb] = useState(9);
   const [mix, setMix] = useState(false);
   const [mixLen, setMixLen] = useState(MIX_AUTO);
+  const [cross, setCross] = useState(true); // croiser les voix et les instrus
   const [mixing, setMixing] = useState(false); // un mélange est en train de s'entendre
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
@@ -708,6 +710,7 @@ export default function Player({
     const d = Number(localStorage.getItem("muisic-bass-db"));
     if (d >= 3 && d <= 18) setBassDb(d);
     setMix(localStorage.getItem("muisic-automix") === "1");
+    setCross(localStorage.getItem("muisic-automix-cross") !== "0");
     const l = Number(localStorage.getItem("muisic-automix-dur"));
     if (l >= MIX_MIN && l <= MIX_MAX) setMixLen(l);
   }, []);
@@ -717,6 +720,7 @@ export default function Player({
     localStorage.setItem("muisic-bass", bassOn ? "1" : "0");
     localStorage.setItem("muisic-bass-db", String(bassDb));
     localStorage.setItem("muisic-automix", mix ? "1" : "0");
+    localStorage.setItem("muisic-automix-cross", cross ? "1" : "0");
     localStorage.setItem("muisic-automix-dur", String(mixLen));
     if (!mixer.current) return;
     if ((reverb || bassOn || boosted || mix) && !audioGraph.current) {
@@ -759,7 +763,7 @@ export default function Player({
       if (boosted !== (g.clip.curve !== null)) g.clip.curve = boosted ? softClipCurve() : null;
       wakeGraph();
     }
-  }, [reverb, bassOn, bassDb, volume, boosted, mix, mixLen, wakeGraph]);
+  }, [reverb, bassOn, bassDb, volume, boosted, mix, mixLen, cross, wakeGraph]);
 
   // Boucle A-B : vérifiée souvent pendant la lecture pour un retour précis au point A
   useEffect(() => {
@@ -823,10 +827,22 @@ export default function Player({
   const fails = mixFails.url === currentUrl ? mixFails.n : 0;
   const infoOut = current ? mixInfos[current.pathname] : undefined;
   const infoIn = nextUp ? mixInfos[nextUp.pathname] : undefined;
-  const mixPlan = useMemo(() => {
+  // Mix croisé raté ou arrivé trop tard pour ce son : on revient au mix normal
+  const [mashOff, setMashOff] = useState<string | null>(null);
+  const mashWanted = mix && cross && !onPhone && !repeat && loopB == null && mashOff !== currentUrl;
+  const mash = useMash(mashWanted, current, nextUp, infoOut, infoIn, mixLen, speed);
+  const plainPlan = useMemo(() => {
     if (!mix || repeat || loopB != null || fails > 1 || !current || !nextUp || nextUp.url === currentUrl || !(duration > 0)) return null;
     return planMix(infoOut ?? null, infoIn ?? null, duration, mixLen, speed, { simple: fails > 0, loops: !onPhone });
   }, [onPhone, mix, repeat, loopB, fails, current, nextUp, currentUrl, duration, infoOut, infoIn, mixLen, speed]);
+  const mixPlan = plainPlan && mashWanted && fails === 0 && mash.plan ? mash.plan : plainPlan;
+  const mashReady = mixPlan === mash.plan ? mash.plan : null;
+  useEffect(() => {
+    // Prêt alors que le passage est déjà dépassé, ou presque
+    const a = audioRef.current;
+    if (mashReady && a && !mixer.current?.busy && a.currentTime > mashReady.out - 3 * a.playbackRate) setMashOff(currentUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mashReady]);
   const nextUrl = nextUp?.url;
   useEffect(() => {
     mixer.current?.prepare(mixPlan && nextUrl ? { url: nextUrl, plan: mixPlan } : null);
@@ -844,7 +860,8 @@ export default function Player({
       setTime(el.currentTime);
     },
     failed() {
-      setMixFails({ url: currentUrl, n: fails + 1 });
+      if (mixPlan?.mash) setMashOff(currentUrl);
+      else setMixFails({ url: currentUrl, n: fails + 1 });
       if (audioRef.current?.ended) step(1);
     },
   };
@@ -1028,6 +1045,7 @@ export default function Player({
     if (analyzing === current.pathname || analyzing === nextUp.pathname) return "Analyse des deux sons…";
     if (!mixPlan) return "Pas de mix possible entre ces deux sons.";
     const title = `Ensuite : ${nextUp.title}`;
+    if (mixPlan.mash) return `${title} · voix et instrus croisées pendant ${Math.round(mixPlan.len / speed / mixPlan.bend)} s`;
     if (mixPlan.kind === "fade") return `${title} · simple fondu de ${Math.round(mixPlan.len / speed)} s`;
     const tempo = `${Math.round((infoOut?.tail?.bpm ?? 0) * speed * mixPlan.bend)} BPM`;
     const key = mixPlan.keysMatch === null ? "" : mixPlan.keysMatch ? " · tonalités qui vont ensemble" : " · tonalités différentes, mix raccourci";
@@ -1592,7 +1610,15 @@ export default function Player({
                 </button>
               )}
             </div>
+            {ui.mix && !target && !onPhone && (
+              <div className="sheet-chips dj-quick">
+                <button className={cross ? "chip on" : "chip"} onClick={() => setCross(!cross)} aria-pressed={cross}>
+                  🎤 Croiser les voix
+                </button>
+              </div>
+            )}
             <p className="sheet-hint">{mixHint}</p>
+            {ui.mix && !target && mash.status && <p className="sheet-hint">{mash.status}</p>}
             {ui.mix && !target && mixPlan && time < mixPlan.out - 10 * speed && (
               <div className="sheet-chips dj-quick">
                 <button
