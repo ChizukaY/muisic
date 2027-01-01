@@ -9,6 +9,7 @@ Ton site perso pour uploader tes sons et les écouter sur ton téléphone.
 - Titre et artiste lus dans les tags du fichier, modifiables
 - Contrôles sur l'écran de verrouillage du téléphone
 - Télécommande : piloter depuis le téléphone la musique qui joue sur le PC (bouton 🖥), via des relais MQTT publics, messages chiffrés de bout en bout
+- Mix auto (mode DJ) : la fin d'un son se fond dans le début du suivant, rythmes calés ; chaque son est analysé une fois dans le navigateur (`lib/mix`, tests : `node --test tests/mix.test.ts`)
 - Protégé par un mot de passe
 - Installable sur l'écran d'accueil (« Ajouter à l'écran d'accueil »)
 

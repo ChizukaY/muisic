@@ -18,6 +18,8 @@ export type PlayerState = {
   reverb: boolean;
   bassOn: boolean;
   bassDb: number;
+  mix: boolean; // mix auto entre les sons
+  mixLen: number; // durée du mélange, en secondes
   loopA: number | null;
   loopB: number | null;
   upNext: string[];
@@ -27,7 +29,7 @@ export type PlayerState = {
 
 export type Settings = Pick<
   PlayerState,
-  "shuffle" | "repeat" | "volume" | "muted" | "speed" | "reverb" | "bassOn" | "bassDb" | "upNext"
+  "shuffle" | "repeat" | "volume" | "muted" | "speed" | "reverb" | "bassOn" | "bassDb" | "mix" | "mixLen" | "upNext"
 >;
 
 export type Command =

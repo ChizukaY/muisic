@@ -7,6 +7,7 @@ import { updateTag } from "next/cache";
 import { AUTH_COOKIE, isLoggedIn, tokenForPassword } from "@/lib/auth";
 import { SONGS_PREFIX, SONGS_TAG } from "@/lib/songs";
 import { LIBRARY_TAG, updateLibrary, type Library, type SongMeta } from "@/lib/library";
+import { addMix, getMix, MIX_TAG, type MixInfos } from "@/lib/mix/store";
 import { deriveRemoteKey, type RemoteKey } from "@/lib/remote-key";
 
 export async function login(_prev: string | null, formData: FormData): Promise<string | null> {
@@ -186,4 +187,16 @@ export async function resetStats() {
     lib.stats = {};
     lib.history = [];
   });
+}
+
+// Analyses des sons pour le mix auto, partagées entre les appareils
+export async function getMixInfos(): Promise<MixInfos> {
+  await requireLogin();
+  return getMix();
+}
+
+export async function saveMixInfos(items: MixInfos) {
+  await requireLogin();
+  await addMix(items);
+  updateTag(MIX_TAG);
 }
