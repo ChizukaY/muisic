@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { MixInfo } from "@/lib/mix/analyze.ts";
-import { STEM_EDGE, STEM_RATE, type Edge, type Mash, type Stereo } from "@/lib/mix/mash.ts";
-import { beatRatio, type MixPlan } from "@/lib/mix/plan.ts";
+import { mashBlock, stemWindow, STEM_RATE, type Edge, type Mash, type Stereo } from "@/lib/mix/mash.ts";
+import type { MixPlan } from "@/lib/mix/plan.ts";
 import type { StemJob } from "@/lib/mix/stems.worker.ts";
 
 type Item = { url: string; pathname: string };
@@ -13,10 +13,10 @@ type Side = "head" | "tail";
  * Prépare le mix croisé entre `cur` et `next` : sépare la voix de la fin de l'un et du début de l'autre (une seule
  * fois par son, sur cet appareil), puis fabrique le passage. Tant que `plan` est null, le mix normal s'applique.
  */
-export function useMash(enabled: boolean, cur: Item | null, next: Item | null, out: MixInfo | undefined, into: MixInfo | undefined, seconds: number, speed: number) {
+export function useMash(enabled: boolean, cur: Item | null, next: Item | null, out: MixInfo | undefined, into: MixInfo | undefined, seconds: number) {
   const [plan, setPlan] = useState<{ key: string; plan: MixPlan } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const key = enabled && cur && next && out && into ? [cur.pathname, next.pathname, seconds, speed].join("|") : null;
+  const key = enabled && cur && next && out && into ? [cur.pathname, next.pathname, seconds].join("|") : null;
   const edges = useRef(new Map<string, Edge>());
   const args = useRef({ cur, next, out, into });
   args.current = { cur, next, out, into };
@@ -24,7 +24,9 @@ export function useMash(enabled: boolean, cur: Item | null, next: Item | null, o
   useEffect(() => {
     const { cur, next, out, into } = args.current;
     setStatus(null);
-    if (!key || !cur || !next || !out || !into || cur.url === next.url || !beatRatio(out.tail, into.head, speed)) return;
+    if (!key || !cur || !next || !out || !into || cur.url === next.url) return;
+    const block = mashBlock(out, into);
+    if (block) return setStatus(`Voix pas croisées : ${block}.`);
     let stop = false;
     (async () => {
       const side = async (item: Item, info: MixInfo, which: Side) => {
@@ -46,11 +48,11 @@ export function useMash(enabled: boolean, cur: Item | null, next: Item | null, o
       // Laisse finir un curseur qu'on déplace
       await new Promise((r) => setTimeout(r, 300));
       if (stop) return;
-      const mash = (await ask({ do: "mash", out, into, a, b, seconds, speed })) as Mash | null;
+      const mash = (await ask({ do: "mash", out, into, a, b, seconds })) as Mash | null;
       if (stop) return;
-      setStatus(null);
+      setStatus(mash ? null : "Voix pas croisées : pas assez de voix à la fin de ce son ou au début du suivant.");
       if (!mash) return;
-      const { ratio, bend, beat, grids } = mash.plan;
+      const { beat, grids } = mash.plan;
       setPlan({
         key,
         plan: {
@@ -58,8 +60,9 @@ export function useMash(enabled: boolean, cur: Item | null, next: Item | null, o
           out: mash.out,
           in: mash.in,
           len: mash.len,
-          ratio,
-          bend,
+          // Chaque instru garde son tempo : rien à rattraper pendant ou après le passage
+          ratio: 1,
+          bend: 1,
           beat,
           grids,
           loop: null,
@@ -70,13 +73,13 @@ export function useMash(enabled: boolean, cur: Item | null, next: Item | null, o
     })().catch((e) => {
       if (stop) return;
       console.warn("Mix croisé impossible", e);
-      setStatus(null);
+      setStatus("Voix pas croisées : la séparation des voix a échoué sur cet appareil.");
     });
     return () => {
       stop = true;
       setPlan(null);
     };
-  }, [key, speed, seconds]);
+  }, [key, seconds]);
 
   return { plan: plan && plan.key === key ? plan.plan : null, status };
 }
@@ -85,10 +88,9 @@ async function loadEdge(item: Item, info: MixInfo, which: Side, progress: (p: nu
   const res = await fetch(item.url);
   if (!res.ok) throw new Error(`Son illisible (${res.status})`);
   const audio = await new OfflineAudioContext(2, 1, STEM_RATE).decodeAudioData(await res.arrayBuffer());
-  const i0 = Math.round(Math.max(0, which === "head" ? info.start - 0.5 : info.end - STEM_EDGE) * STEM_RATE);
-  const i1 = Math.min(audio.length, i0 + STEM_EDGE * STEM_RATE);
+  const [i0, i1] = stemWindow(info, which).map((t) => Math.min(audio.length, Math.round(t * STEM_RATE)));
   const full = [0, audio.numberOfChannels > 1 ? 1 : 0].map((c) => audio.getChannelData(c).slice(i0, i1)) as Stereo;
-  const id = `1|${item.pathname}|${which}`;
+  const id = `2|${item.pathname}|${which}`;
   let voice = await readVoice(id, full[0].length).catch(() => null);
   if (!voice) {
     // Son changé entre-temps : inutile de lancer le calcul
@@ -127,7 +129,7 @@ function ask(job: Ask, progress?: (p: number) => void): Promise<unknown> {
 
 // --- Voix déjà séparées, gardées dans le navigateur
 
-const MAX_VOICES = 50; // environ 8 Mo chacune
+const MAX_VOICES = 50; // environ 6 Mo chacune
 type Saved = { at: number; voice: [Int16Array, Int16Array] };
 
 function store<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {

@@ -1,11 +1,15 @@
 // Mix croisé : la voix d'un son posée sur l'instru de l'autre, puis l'inverse, puis passage net au second son.
 // Fonctions pures : elles tournent dans un worker et se testent avec node.
 import type { Grid, MixInfo } from "./analyze.ts";
-import { beatRatio, keyShift, MIX_AUTO } from "./plan.ts";
+import { foldTempo, keyShift, MIX_AUTO } from "./plan.ts";
 
 export const STEM_RATE = 44100;
-/** Durée séparée à la fin et au début de chaque son, en secondes */
-export const STEM_EDGE = 45;
+/** Durée séparée au début et à la fin d'un son, en secondes : juste de quoi fabriquer le passage, car c'est long à calculer */
+export const STEM_EDGE = { head: 36, tail: 30 };
+/** Ce qu'on accepte de couper d'une intro ou d'une fin sans voix pour arriver aux voix */
+const MAX_SKIP = 40;
+/** Écart de tempo maximal : au-delà, la voix étirée s'abîme trop (environ 32 %) */
+const MAX_STRETCH = 0.28;
 
 export type Stereo = [Float32Array, Float32Array];
 /** Bout d'un son à STEM_RATE, qui commence à `from` secondes, et sa voix seule */
@@ -21,8 +25,8 @@ export type MashPlan = {
   second: number;
   /** D'où vient la voix du premier son dans la deuxième partie */
   voiceFrom: number;
+  /** Vitesse de la voix 2 sur l'instru 1 ; celle de la voix 1 sur l'instru 2 est l'inverse. Les instrus gardent leur tempo */
   ratio: number;
-  bend: number;
   beat: number;
   bar: number;
   grids: [Grid, Grid];
@@ -31,6 +35,34 @@ export type MashPlan = {
 };
 
 const FRAME = 0.05;
+
+/** Début et fin, en secondes, du bout de son à séparer : là où l'analyse entend des voix */
+export function stemWindow(info: MixInfo, side: "head" | "tail"): [number, number] {
+  const size = STEM_EDGE[side];
+  const on = (curve: string, i: number) => Number(curve[i]) >= 5 && Number(curve[i + 1] ?? curve[i - 1]) >= 5;
+  if (side === "head") {
+    let i = 0;
+    while (i < info.headV.length && !on(info.headV, i)) i++;
+    const skip = i < info.headV.length ? Math.min(MAX_SKIP, Math.max(0, i - 8)) : 0;
+    const from = Math.max(0, Math.min(info.start + skip - 0.5, info.end - size));
+    return [from, Math.min(info.end, from + size)];
+  }
+  const { tailV } = info;
+  let i = tailV.length - 1;
+  while (i >= 0 && !on(tailV, i)) i--;
+  const skip = i >= 0 ? Math.min(MAX_SKIP, Math.max(0, tailV.length - 1 - i - 4)) : 0;
+  const to = Math.max(Math.min(info.end, info.start + size), info.end - skip);
+  return [Math.max(0, to - size), to];
+}
+
+/** Ce qui empêche de croiser ces deux sons, avant même d'écouter les voix ; null si rien */
+export function mashBlock(out: MixInfo, into: MixInfo): string | null {
+  const weak = (g: Grid | null) => !g || g.conf < 0.3;
+  if (weak(out.tail)) return "le rythme n'est pas assez net à la fin de ce son";
+  if (weak(into.head)) return "le rythme n'est pas assez net au début du suivant";
+  if (!foldTempo(out.tail!, into.head!, MAX_STRETCH)) return `tempos trop éloignés (${Math.round(out.tail!.bpm)} et ${Math.round(into.head!.bpm)} BPM)`;
+  return null;
+}
 
 /** Niveaux toutes les 50 ms ; `on` vaut 1 quand quelqu'un chante ou rappe */
 function levels(e: Edge) {
@@ -54,7 +86,7 @@ function levels(e: Edge) {
   const loudBeat = top(beat);
   // Trop faible par rapport à l'instru : ce sont des restes de séparation, pas une voix
   const real = loudVoice > 0.12 * loudBeat && loudVoice > 1e-3;
-  const on = voice.map((v) => (real && v > 0.25 * loudVoice ? 1 : 0));
+  const on = voice.map((v) => (real && v > 0.2 * loudVoice ? 1 : 0));
   const mean = (x: Float32Array, a: number, b: number) => {
     const i0 = Math.max(0, Math.round((a - e.from) / FRAME));
     const i1 = Math.min(n, Math.round((b - e.from) / FRAME));
@@ -80,12 +112,11 @@ function levels(e: Edge) {
 }
 
 /** `a` : fin du premier son ; `b` : début du second. Null si les voix ne s'y prêtent pas */
-export function planMash(out: MixInfo, into: MixInfo, a: Edge, b: Edge, seconds: number, speed = 1): MashPlan | null {
+export function planMash(out: MixInfo, into: MixInfo, a: Edge, b: Edge, seconds: number): MashPlan | null {
   const A = out.tail;
   const B = into.head;
-  const tempo = beatRatio(A, B, speed);
-  if (!A || !B || !tempo) return null;
-  const { ratio, bend } = tempo;
+  if (!A || !B || mashBlock(out, into)) return null;
+  const ratio = foldTempo(A, B, MAX_STRETCH)!;
   const beat = 60 / A.bpm;
   const bar = 4 * beat;
   const barB = 240 / B.bpm;
@@ -95,7 +126,7 @@ export function planMash(out: MixInfo, into: MixInfo, a: Edge, b: Edge, seconds:
   const endB = Math.min(into.end, lb.end);
 
   // Chaque partie fait 2, 4 ou 8 mesures : au plus près de 8 s, ou de la moitié de la durée choisie
-  const goal = (seconds === MIX_AUTO ? 8 : Math.max(4, seconds / 2)) * speed;
+  const goal = (seconds === MIX_AUTO ? 8 : Math.max(4, seconds / 2));
   const sizes = [2, 4, 8].sort((x, y) => Math.abs(Math.log((x * bar) / goal)) - Math.abs(Math.log((y * bar) / goal))).slice(0, 2);
 
   const grid = (g: Grid, step: number, from: number, to: number) => {
@@ -112,7 +143,7 @@ export function planMash(out: MixInfo, into: MixInfo, a: Edge, b: Edge, seconds:
           if (voiceFrom + second > endA + 0.1) continue;
           const sung = second ? la.sings(voiceFrom, voiceFrom + second) : 0;
           const bed = first ? la.full(t, t + first) : 1;
-          if ((second && sung < 0.45) || bed < 0.35) continue;
+          if ((second && sung < 0.35) || bed < 0.35) continue;
           const last = Math.max(t + first, second ? voiceFrom + second : 0);
           for (const c of grid(B, barB, Math.max(into.start - 0.06, b.from), endB - (first + second + 2 * bar) * ratio)) {
             if (c < 0) continue;
@@ -120,7 +151,7 @@ export function planMash(out: MixInfo, into: MixInfo, a: Edge, b: Edge, seconds:
             const c2 = c1 + second * ratio;
             const sungB = first ? lb.sings(c, c1) : 0;
             const bedB = second ? lb.full(c1, c2) : 1;
-            if ((first && sungB < 0.45) || bedB < 0.35) continue;
+            if ((first && sungB < 0.35) || bedB < 0.35) continue;
             const score =
               2 * sung +
               2 * sungB +
@@ -132,7 +163,7 @@ export function planMash(out: MixInfo, into: MixInfo, a: Edge, b: Edge, seconds:
               0.02 * Math.max(0, c - into.start) -
               0.3 * rank;
             if (best && score <= best.score) continue;
-            best = { score, plan: { out: t, in: c, first, second, voiceFrom, ratio, bend, beat, bar, grids: [A, B], shift: keyShift(out, into) } };
+            best = { score, plan: { out: t, in: c, first, second, voiceFrom, ratio, beat, bar, grids: [A, B], shift: keyShift(out, into) } };
           }
         }
   }
@@ -207,25 +238,30 @@ export function stretch(input: Stereo, rate: number, pitch = 1): Stereo {
 
 export type Mash = {
   audio: Stereo;
-  /** À jouer quand le premier son atteint `out` ; le second est alors à `in` */
+  /** À jouer quand le premier son atteint `out` ; `in` : où serait le second s'il jouait déjà à sa vitesse (peut être négatif) */
   out: number;
   in: number;
-  /** Secondes du premier son jusqu'à la fin du morceau préparé, et jusqu'au moment où l'instru change */
+  /** Secondes jusqu'à la fin du morceau préparé, et jusqu'au moment où l'instru change */
   len: number;
   turn: number;
   plan: MashPlan;
 };
 
 /** Fabrique le passage complet, prêt à être joué entre la fin du premier son et la suite du second */
-export function renderMash(plan: MashPlan, a: Edge, b: Edge, speed = 1): Mash {
-  const { ratio, bend, beat, bar, first, second } = plan;
+export function renderMash(plan: MashPlan, a: Edge, b: Edge): Mash {
+  const { ratio, beat, bar, first, second } = plan;
   const la = levels(a);
   const lb = levels(b);
   const pre = beat; // un temps du premier son tel quel, pour raccorder
   const post = bar; // une mesure du second tel quel
-  const len = pre + first + second + post;
+  const end = first + second;
+  // À partir du changement d'instru, tout suit le tempo du second son. Les temps ci-dessous sont comptés en secondes
+  // du premier son ; `clock` les traduit en secondes entendues
+  const clock = (t: number) => pre + Math.min(t, first) + Math.max(0, t - first) * ratio;
+  const len = clock(end + post);
+  const turn = first;
   const sr = STEM_RATE;
-  const total = Math.round((len / bend) * sr);
+  const total = Math.round(len * sr);
   const audio: Stereo = [new Float32Array(total), new Float32Array(total)];
   const instru = (e: Edge): Stereo => [e.full[0].map((v, i) => v - e.voice[0][i]), e.full[1].map((v, i) => v - e.voice[1][i])];
   const beatA = instru(a);
@@ -244,9 +280,17 @@ export function renderMash(plan: MashPlan, a: Edge, b: Edge, speed = 1): Mash {
    */
   const lay = (src: Stereo, e: Edge, own: number, o: { at: number; pos: number; on: number; off: number; gain?: number; pitch?: number; fadeIn?: number; fadeOut?: number }) => {
     const margin = 0.1;
-    const on = Math.max(-pre, o.on);
-    const off = Math.min(first + second + post, o.off);
-    if (off <= on) return;
+    const from = Math.max(-pre, o.on);
+    const to = Math.min(end + post, o.off);
+    if (to <= from) return;
+    // Un extrait à cheval sur le changement de tempo est fait en deux morceaux
+    if (from < turn - 1e-3 && to > turn + 1e-3) {
+      lay(src, e, own, { ...o, off: turn, fadeOut: 0.012 });
+      return lay(src, e, own, { ...o, on: turn, fadeIn: 0.012 });
+    }
+    const on = from;
+    const off = to;
+    const tempo = from < turn - 1e-3 ? 1 : ratio;
     const fadeIn = (o.fadeIn ?? 0.012) * sr;
     const fadeOut = (o.fadeOut ?? 0.012) * sr;
     // Positions dans l'extrait ; `own` : secondes de l'extrait par seconde du premier son
@@ -259,13 +303,12 @@ export function renderMash(plan: MashPlan, a: Edge, b: Edge, speed = 1): Mash {
       for (let i = Math.max(0, -i0); i < d.length && i0 + i < c.length; i++) d[i] = c[i0 + i];
       return d;
     }) as Stereo;
-    const rate = own * bend;
-    // Hors vitesse normale, le lecteur ne sépare pas hauteur et vitesse : on fait pareil pour que ça se raccorde
-    const pitch = (speed === 1 ? 1 : rate) * 2 ** ((o.pitch ?? 0) / 12);
+    const rate = own / tempo;
+    const pitch = 2 ** ((o.pitch ?? 0) / 12);
     const y = stretch(cut, rate, pitch);
-    const start = Math.round(((on - margin + pre) / bend) * sr);
-    const s0 = Math.round(((on + pre) / bend) * sr);
-    const s1 = Math.round(((off + pre) / bend) * sr);
+    const start = Math.round((clock(on) - margin * tempo) * sr);
+    const s0 = Math.round(clock(on) * sr);
+    const s1 = Math.round(clock(off) * sr);
     for (const c of [0, 1])
       for (let i = Math.max(0, s0 - start); i < y[c].length; i++) {
         const t = start + i;
@@ -276,8 +319,6 @@ export function renderMash(plan: MashPlan, a: Edge, b: Edge, speed = 1): Mash {
   };
 
   const half = beat / 2;
-  const turn = first;
-  const end = first + second;
   // Les voix entrent et sortent entre deux mots, à un demi-temps près ; les instrus changent pile sur le temps
   const stopA = la.gap(plan.out, half, half / 2);
   const startB = lb.gap(plan.in + end * ratio, half * ratio, (half / 2) * ratio) / ratio;
@@ -306,5 +347,5 @@ export function renderMash(plan: MashPlan, a: Edge, b: Edge, speed = 1): Mash {
       const v = Math.abs(c[i]);
       if (v > 0.9) c[i] = Math.sign(c[i]) * (0.9 + 0.1 * Math.tanh((v - 0.9) / 0.1));
     }
-  return { audio, out: plan.out - pre, in: plan.in - pre * ratio, len, turn: pre + turn, plan };
+  return { audio, out: plan.out - pre, in: plan.in + first * ratio - clock(first), len, turn: clock(first), plan };
 }
