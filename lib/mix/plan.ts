@@ -61,16 +61,19 @@ export function keyShift(a: MixInfo, b: MixInfo): number {
     .sort((x, y) => Math.abs(x) - Math.abs(y))[0];
 }
 
+/** Vitesse de `B` par rapport à `A` pour que leurs temps se superposent ; null si l'écart (en logarithme) dépasse `limit` */
+export function foldTempo(A: Grid, B: Grid, limit: number): number | null {
+  // Un son à 75 peut se caler sur un son à 150 : un temps sur deux
+  const ratio = [1, 2, 0.5].map((m) => A.bpm / (B.bpm * m)).sort((x, y) => Math.abs(Math.log(x)) - Math.abs(Math.log(y)))[0];
+  return Math.abs(Math.log(ratio)) <= limit ? ratio : null;
+}
+
 /** Comment caler le rythme de `B` sur celui de `A` ; null si c'est impossible proprement */
 export function beatRatio(A: Grid | null, B: Grid | null, speed: number): { ratio: number; bend: number } | null {
   if (!A || !B || A.conf < MIN_CONF || B.conf < MIN_CONF) return null;
-  // Un son à 75 peut se caler sur un son à 150 : un temps sur deux
   // Hors vitesse normale la hauteur suit la vitesse : on s'autorise donc moins d'écart
   const limit = speed === 1 ? 0.17 : 0.05;
-  const ratio = [1, 2, 0.5]
-    .map((m) => A.bpm / (B.bpm * m))
-    .sort((x, y) => Math.abs(Math.log(x)) - Math.abs(Math.log(y)))
-    .find((r) => Math.abs(Math.log(r)) <= limit);
+  const ratio = foldTempo(A, B, limit);
   if (!ratio) return null;
   // Petit écart : seul le son qui arrive s'adapte. Grand écart : chacun fait la moitié du chemin
   return { ratio, bend: Math.abs(Math.log(ratio)) > 0.05 ? 1 / Math.sqrt(ratio) : 1 };

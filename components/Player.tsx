@@ -423,12 +423,15 @@ export default function Player({
     } else audio.pause();
   }, [currentUrl, viewSongs, playSong, wakeGraph, onPlayRefused]);
 
+  // Mix croisé raté ou arrivé trop tard pour ce son : on revient au mix normal
+  const [mashOff, setMashOff] = useState<string | null>(null);
   const seekTo = useCallback((t: number) => {
     // Son restauré mais pas encore chargé : on change la position à restaurer
     if (resumeAt.current != null) resumeAt.current = t;
     else if (audioRef.current) {
       mixer.current?.cancel();
       audioRef.current.currentTime = t;
+      setMashOff(null); // le passage croisé est peut-être de nouveau devant nous
     }
   }, []);
 
@@ -827,10 +830,8 @@ export default function Player({
   const fails = mixFails.url === currentUrl ? mixFails.n : 0;
   const infoOut = current ? mixInfos[current.pathname] : undefined;
   const infoIn = nextUp ? mixInfos[nextUp.pathname] : undefined;
-  // Mix croisé raté ou arrivé trop tard pour ce son : on revient au mix normal
-  const [mashOff, setMashOff] = useState<string | null>(null);
   const mashWanted = mix && cross && !onPhone && !repeat && loopB == null && mashOff !== currentUrl;
-  const mash = useMash(mashWanted, current, nextUp, infoOut, infoIn, mixLen, speed);
+  const mash = useMash(mashWanted, current, nextUp, infoOut, infoIn, mixLen);
   const plainPlan = useMemo(() => {
     if (!mix || repeat || loopB != null || fails > 1 || !current || !nextUp || nextUp.url === currentUrl || !(duration > 0)) return null;
     return planMix(infoOut ?? null, infoIn ?? null, duration, mixLen, speed, { simple: fails > 0, loops: !onPhone });
@@ -843,6 +844,9 @@ export default function Player({
     if (mashReady && a && !mixer.current?.busy && a.currentTime > mashReady.out - 3 * a.playbackRate) setMashOff(currentUrl);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mashReady]);
+  const mashLate = mix && cross && !!currentUrl && mashOff === currentUrl;
+  // Nouveau son : on retente, même si ça avait raté la dernière fois
+  useEffect(() => setMashOff(null), [currentUrl]);
   const nextUrl = nextUp?.url;
   useEffect(() => {
     mixer.current?.prepare(mixPlan && nextUrl ? { url: nextUrl, plan: mixPlan } : null);
@@ -1618,7 +1622,9 @@ export default function Player({
               </div>
             )}
             <p className="sheet-hint">{mixHint}</p>
-            {ui.mix && !target && mash.status && <p className="sheet-hint">{mash.status}</p>}
+            {ui.mix && !target && (mash.status || mashLate) && (
+              <p className="sheet-hint">{mash.status ?? "Voix pas croisées cette fois : elles n'étaient pas prêtes à temps. Reviens en arrière dans le son pour réessayer."}</p>
+            )}
             {ui.mix && !target && mixPlan && time < mixPlan.out - 10 * speed && (
               <div className="sheet-chips dj-quick">
                 <button

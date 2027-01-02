@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyze } from "../lib/mix/analyze.ts";
-import { planMash, renderMash, STEM_EDGE, STEM_RATE, stretch, type Edge, type Stereo } from "../lib/mix/mash.ts";
+import { mashBlock, planMash, renderMash, stemWindow, STEM_RATE, stretch, type Edge, type Stereo } from "../lib/mix/mash.ts";
 import { keyShift, keysMatch } from "../lib/mix/plan.ts";
 import { synth, type Part } from "./synth.ts";
 
@@ -13,10 +13,10 @@ const rapped: Part[] = [{ bars: 4, ...full }, { bars: 20, ...full, voice: true }
 function make(o: Omit<Parameters<typeof synth>[0], "parts">, side: "head" | "tail", parts = rapped) {
   const s = synth({ ...o, parts });
   const info = analyze(s.mid, s.side);
-  const from = Math.round((side === "tail" ? Math.max(0, info.end - STEM_EDGE) : 0) * STEM_RATE);
+  const from = Math.round(stemWindow(info, side)[0] * STEM_RATE);
   const stereo = (p: Part[]) => {
     const x = synth({ ...o, parts: p, rate: STEM_RATE });
-    const cut = (sign: number) => x.mid.slice(from, from + STEM_EDGE * STEM_RATE).map((v, i) => 0.6 * (v + sign * x.side[from + i]));
+    const cut = (sign: number) => x.mid.slice(from, Math.round(stemWindow(info, side)[1] * STEM_RATE)).map((v, i) => 0.6 * (v + sign * x.side[from + i]));
     return [cut(1), cut(-1)] as Stereo;
   };
   const mix = stereo(parts);
@@ -50,8 +50,9 @@ test("chaque voix est sur l'instru de l'autre, et jamais deux voix ensemble", ()
   const pre = plan.beat;
   const m = plan.beat; // à l'écart des changements
   const one: [number, number] = [pre + m, pre + plan.first - m];
-  const two: [number, number] = [pre + plan.first + m, pre + plan.first + plan.second - m];
-  const three: [number, number] = [pre + plan.first + plan.second + m, pre + plan.first + plan.second + plan.bar - 0.1];
+  const [turn, end] = [pre + plan.first, pre + plan.first + plan.second * plan.ratio];
+  const two: [number, number] = [turn + m, end - m];
+  const three: [number, number] = [end + m, end + plan.bar * plan.ratio - 0.1];
   const level = (who: Edge, other: "a" | "b") => {
     const audio = other === "b" ? play(who, silent(b.edge)) : play(silent(a.edge), who);
     return [one, two, three].map(([x, y]) => rms(audio, x, y) > 0.005);
@@ -63,25 +64,30 @@ test("chaque voix est sur l'instru de l'autre, et jamais deux voix ensemble", ()
 });
 
 test("le début et la fin se raccordent aux sons d'origine", () => {
-  // Sans étirement, le premier temps et la dernière mesure doivent être les sons d'origine, à l'échantillon près
-  const { audio, len } = renderMash({ ...plan, ratio: 1, bend: 1 }, a.edge, b.edge);
+  // Les instrus ne sont pas étirées : ces deux bouts doivent être les sons d'origine, intacts
+  const { audio, len, in: into } = renderMash(plan, a.edge, b.edge);
   const diff = (e: Edge, pos: number, at: number) => {
     const i0 = Math.round((pos - e.from) * STEM_RATE);
     const t0 = Math.round(at * STEM_RATE);
-    let d = 0;
-    for (let i = 0; i < STEM_RATE * 0.2; i++) d = Math.max(d, Math.abs(audio[0][t0 + i] - e.full[0][i0 + i]));
-    return d;
+    // Les positions sont arrondies à l'échantillon : un ou deux d'écart sont normaux
+    return Math.min(
+      ...[-2, -1, 0, 1, 2].map((by) => {
+        let d = 0;
+        for (let i = 0; i < STEM_RATE * 0.2; i++) d = Math.max(d, Math.abs(audio[0][t0 + i] - e.full[0][i0 + by + i]));
+        return d;
+      }),
+    );
   };
   assert.ok(diff(a.edge, plan.out - plan.beat, 0) < 0.05);
   const at = len - 0.3;
-  assert.ok(diff(b.edge, plan.in + at - plan.beat, at) < 0.15);
+  assert.ok(diff(b.edge, into + at, at) < 0.05);
   assert.ok(audio[0].every(Number.isFinite) && audio[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0) <= 1);
 });
 
 test("rien à croiser si personne ne chante, ou si les tempos ne vont pas", () => {
   assert.equal(planMash(a.info, b.info, a.edge, { ...b.edge, voice: silent(b.edge).voice }, 0)?.first ?? 0, 0);
   assert.equal(planMash(a.info, b.info, { ...a.edge, voice: silent(a.edge).voice }, { ...b.edge, voice: silent(b.edge).voice }, 0), null);
-  assert.equal(planMash(a.info, { ...b.info, head: { ...b.info.head!, bpm: 120 } }, a.edge, b.edge, 0), null);
+  assert.equal(planMash(a.info, { ...b.info, head: { ...b.info.head!, bpm: 130 } }, a.edge, b.edge, 0), null);
 });
 
 test("étirer garde la hauteur, transposer garde la durée", () => {
@@ -105,4 +111,29 @@ test("la transposition rend les tonalités compatibles, de 2 demi-tons au plus",
       assert.ok(Math.abs(s) <= 2);
       assert.ok(keysMatch(k((x + s + 12) % 12), k(y)), `${x} ${y} ${s}`);
     }
+});
+
+test("des tempos éloignés se croisent quand même, sans changer le tempo des instrus", () => {
+  const c = make({ bpm: 112, root: 62, minor: true, offset: 0.2 }, "head");
+  const far = planMash(a.info, c.info, a.edge, c.edge, 0)!;
+  assert.ok(far && far.first > 0 && far.second > 0);
+  assert.ok(Math.abs(far.ratio - 92 / 112) < 0.01);
+  const { audio, turn, len, in: into } = renderMash(far, a.edge, c.edge);
+  assert.ok(Math.abs(audio[0].length / STEM_RATE - len) < 0.001);
+  // Temps forts du second son, entendus pile où le lecteur l'attend
+  const bar = 240 / 112;
+  const phase = (((into + turn - 0.2) / bar) % 1 + 1) % 1;
+  assert.ok(Math.min(phase, 1 - phase) < 0.01, `${phase}`);
+});
+
+test("la zone séparée suit les voix, et la raison d'un refus est donnée", () => {
+  const curve = (from: number, to: number) => Array.from({ length: 60 }, (_, i) => (i >= from && i < to ? "8" : "1")).join("");
+  const info = { ...a.info, start: 0, end: 200, headV: curve(30, 60), tailV: curve(0, 35) };
+  const [h0, h1] = stemWindow(info, "head");
+  assert.ok(h0 > 15 && h0 < 30 && h1 > 50);
+  const [t0, t1] = stemWindow(info, "tail");
+  assert.ok(t0 < 155 && t1 > 175 && t1 < 185);
+  assert.equal(mashBlock(a.info, b.info), null);
+  assert.match(mashBlock(a.info, { ...b.info, head: { ...b.info.head!, bpm: 130 } })!, /92 et 130 BPM/);
+  assert.match(mashBlock({ ...a.info, tail: null }, b.info)!, /rythme/);
 });
