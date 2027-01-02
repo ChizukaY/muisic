@@ -9,14 +9,18 @@ import type { StemJob } from "@/lib/mix/stems.worker.ts";
 type Item = { url: string; pathname: string };
 type Side = "head" | "tail";
 
+/** Essais commencés et jamais finis : si la page est tuée deux fois de suite (mémoire d'un téléphone), on arrête d'insister */
+export const MASH_TRIES = "muisic-voix-essais";
+const tries = () => Number(localStorage.getItem(MASH_TRIES)) || 0;
+
 /**
  * Prépare le mix croisé entre `cur` et `next` : sépare la voix de la fin de l'un et du début de l'autre (une seule
  * fois par son, sur cet appareil), puis fabrique le passage. Tant que `plan` est null, le mix normal s'applique.
  */
-export function useMash(enabled: boolean, cur: Item | null, next: Item | null, out: MixInfo | undefined, into: MixInfo | undefined, seconds: number) {
+export function useMash(enabled: boolean, cur: Item | null, next: Item | null, out: MixInfo | undefined, into: MixInfo | undefined, seconds: number, light: boolean) {
   const [plan, setPlan] = useState<{ key: string; plan: MixPlan } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const key = enabled && cur && next && out && into ? [cur.pathname, next.pathname, seconds].join("|") : null;
+  const key = enabled && cur && next && out && into ? [cur.pathname, next.pathname, seconds, light].join("|") : null;
   const edges = useRef(new Map<string, Edge>());
   const args = useRef({ cur, next, out, into });
   args.current = { cur, next, out, into };
@@ -27,20 +31,21 @@ export function useMash(enabled: boolean, cur: Item | null, next: Item | null, o
     if (!key || !cur || !next || !out || !into || cur.url === next.url) return;
     const block = mashBlock(out, into);
     if (block) return setStatus(`Voix pas croisées : ${block}.`);
+    if (light && tries() >= 2) return setStatus("Voix pas croisées : ce téléphone manque de mémoire. Touche « Croiser les voix » deux fois pour réessayer.");
     let stop = false;
     (async () => {
       const side = async (item: Item, info: MixInfo, which: Side) => {
-        const id = `${item.pathname}|${which}`;
+        const id = `${item.pathname}|${which}|${light}`;
         let edge = edges.current.get(id);
         if (!edge) {
-          edge = await loadEdge(item, info, which, (p) => !stop && setStatus(`Séparation des voix… ${Math.round(p * 100)} %`), () => stop);
+          edge = await loadEdge(item, info, which, light, (p) => !stop && setStatus(`Séparation des voix… ${Math.round(p * 100)} %`), () => stop);
           edges.current.set(id, edge);
           // Environ 30 Mo chacun : on ne garde que de quoi refaire le passage si un réglage change
           for (const k of [...edges.current.keys()].slice(0, -2)) edges.current.delete(k);
         }
         return edge;
       };
-      setStatus("Séparation des voix…");
+      setStatus(light ? "Séparation des voix… (la première fois, 40 Mo à télécharger)" : "Séparation des voix…");
       const a = await side(cur, out, "tail");
       if (stop) return;
       const b = await side(next, into, "head");
@@ -79,24 +84,29 @@ export function useMash(enabled: boolean, cur: Item | null, next: Item | null, o
       stop = true;
       setPlan(null);
     };
-  }, [key, seconds]);
+  }, [key, seconds, light]);
 
   return { plan: plan && plan.key === key ? plan.plan : null, status };
 }
 
-async function loadEdge(item: Item, info: MixInfo, which: Side, progress: (p: number) => void, stopped: () => boolean): Promise<Edge> {
+async function loadEdge(item: Item, info: MixInfo, which: Side, light: boolean, progress: (p: number) => void, stopped: () => boolean): Promise<Edge> {
   const res = await fetch(item.url);
   if (!res.ok) throw new Error(`Son illisible (${res.status})`);
   const audio = await new OfflineAudioContext(2, 1, STEM_RATE).decodeAudioData(await res.arrayBuffer());
   const [i0, i1] = stemWindow(info, which).map((t) => Math.min(audio.length, Math.round(t * STEM_RATE)));
   const full = [0, audio.numberOfChannels > 1 ? 1 : 0].map((c) => audio.getChannelData(c).slice(i0, i1)) as Stereo;
-  const id = `2|${item.pathname}|${which}`;
+  const id = `${light ? "léger" : 2}|${item.pathname}|${which}`;
   let voice = await readVoice(id, full[0].length).catch(() => null);
   if (!voice) {
     // Son changé entre-temps : inutile de lancer le calcul
     if (stopped()) throw new Error("annulé");
-    voice = (await ask({ do: "split", full }, progress)) as Stereo;
-    await writeVoice(id, voice).catch(() => {});
+    if (light) localStorage.setItem(MASH_TRIES, String(tries() + 1));
+    try {
+      voice = (await ask({ do: "split", full, light }, progress)) as Stereo;
+    } finally {
+      if (light) localStorage.removeItem(MASH_TRIES);
+    }
+    await writeVoice(id, voice, light ? 15 : 50).catch(() => {});
   }
   return { from: i0 / STEM_RATE, full, voice };
 }
@@ -129,7 +139,7 @@ function ask(job: Ask, progress?: (p: number) => void): Promise<unknown> {
 
 // --- Voix déjà séparées, gardées dans le navigateur
 
-const MAX_VOICES = 50; // environ 6 Mo chacune
+// Environ 6 Mo chacune : 50 au plus sur PC, 15 sur téléphone
 type Saved = { at: number; voice: [Int16Array, Int16Array] };
 
 function store<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
@@ -153,9 +163,9 @@ async function readVoice(id: string, length: number): Promise<Stereo | null> {
   return saved.voice.map((c) => Float32Array.from(c, (v) => v / 32767)) as Stereo;
 }
 
-async function writeVoice(id: string, voice: Stereo) {
+async function writeVoice(id: string, voice: Stereo, max: number) {
   const pcm = voice.map((c) => Int16Array.from(c, (v) => Math.max(-1, Math.min(1, v)) * 32767)) as Saved["voice"];
   await store("readwrite", (s) => s.put({ at: Date.now(), voice: pcm }, id));
   const keys = await store("readonly", (s) => s.index("at").getAllKeys());
-  for (const k of keys.slice(0, -MAX_VOICES)) await store("readwrite", (s) => s.delete(k));
+  for (const k of keys.slice(0, -max)) await store("readwrite", (s) => s.delete(k));
 }

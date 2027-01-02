@@ -21,7 +21,7 @@ import {
 } from "@/app/actions";
 import { useRemote, type Command, type PlayerState, type Settings } from "@/components/useRemote";
 import { useMixInfos } from "@/components/useMixInfos";
-import { useMash } from "@/components/useMash";
+import { MASH_TRIES, useMash } from "@/components/useMash";
 import { Mixer } from "@/lib/mix/mixer.ts";
 import { MIX_AUTO, MIX_MAX, MIX_MIN, planMix } from "@/lib/mix/plan.ts";
 import type { HistoryEntry, Playlist, SongStats } from "@/lib/library";
@@ -830,8 +830,8 @@ export default function Player({
   const fails = mixFails.url === currentUrl ? mixFails.n : 0;
   const infoOut = current ? mixInfos[current.pathname] : undefined;
   const infoIn = nextUp ? mixInfos[nextUp.pathname] : undefined;
-  const mashWanted = mix && cross && !onPhone && !repeat && loopB == null && mashOff !== currentUrl;
-  const mash = useMash(mashWanted, current, nextUp, infoOut, infoIn, mixLen);
+  const mashWanted = mix && cross && !repeat && loopB == null && mashOff !== currentUrl;
+  const mash = useMash(mashWanted, current, nextUp, infoOut, infoIn, mixLen, onPhone);
   const plainPlan = useMemo(() => {
     if (!mix || repeat || loopB != null || fails > 1 || !current || !nextUp || nextUp.url === currentUrl || !(duration > 0)) return null;
     return planMix(infoOut ?? null, infoIn ?? null, duration, mixLen, speed, { simple: fails > 0, loops: !onPhone });
@@ -1614,9 +1614,12 @@ export default function Player({
                 </button>
               )}
             </div>
-            {ui.mix && !target && !onPhone && (
+            {ui.mix && !target && (
               <div className="sheet-chips dj-quick">
-                <button className={cross ? "chip on" : "chip"} onClick={() => setCross(!cross)} aria-pressed={cross}>
+                <button className={cross ? "chip on" : "chip"} onClick={() => {
+                    localStorage.removeItem(MASH_TRIES);
+                    setCross(!cross);
+                  }} aria-pressed={cross}>
                   🎤 Croiser les voix
                 </button>
               </div>
